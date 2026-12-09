@@ -1,50 +1,38 @@
 # IT issue draft: move the onboarding VM to VLAN 35 (2026-12-09)
 
-Prepared for the owner to submit in the IT help desk (PenteraHelpDesk, same place as tickets 16160 and 16350). The assistant sends nothing.
+**Submitted by the owner on 2026-12-09 as IT ticket 16729** (pentera-internal-helpdesk Zendesk; follow-up to 16160 and 16350). The assistant sent nothing.
 No password, key, token or customer data is in it. Our idea; Erez Yehezkel (DevOps) agreed on 2026-11-24 to try it: "try to open issue for IT ... before open a new link".
 
 ---
 
-**Subject:** Move VM workato-opa-01 (172.26.37.20) from VLAN 226 to VLAN 35 for Redash access (follow-up to 16160 / 16350)
+**Where:** https://pentera-internal-helpdesk.zendesk.com/hc/en-us/requests/new (simplified version, 2026-12-09)
 
-Hi team,
+**Subject:** Move VM workato-opa-01 to VLAN 35 so it can reach redash.pentera.io (follow-up to 16160 / 16350)
 
-Follow-up to tickets 16160 and 16350.
+**Description:**
 
-**Background**
-The Surface onboarding automation runs on the VM `workato-opa-01` (172.26.37.20, VLAN 226). Once an hour it reads the Surface production tenant
-clone from Redash (`redash.pentera.io`, read-only). The VM still can't reach Redash: HTTPS to `redash.pentera.io` times out from the VM, even
-though the FortiGate rule `VLANs35&226_to_AWS (143)` is in place (16350). The remaining block seems to be on the AWS side, and DevOps (Erez
-Yehezkel) would rather not open a new path into that account. I asked Erez whether moving the VM to VLAN 35, which I understand already
-reaches the AWS side, would avoid that; he agreed to try it and asked me to open this issue with you first.
+Hi IT,
 
-Today the hourly read runs from my laptop, so it stops whenever I'm off the VPN or away. Moving the VM fixes that.
+My VM needs to reach redash.pentera.io on HTTPS (port 443). Today it can't.
 
-**Test I already did (2026-12-09)**
-I added a temporary second network adapter on VLAN 35 to the VM (the working adapter stayed on VLAN 226) and requested an address by DHCP.
-VLAN 35 gave no DHCP address within about 40 seconds, so I could not test Redash from VLAN 35. I removed the adapter afterwards; the VM is
-back to one adapter on VLAN 226. From VLAN 226, `redash.pentera.io` (now 10.10.16.23 / 10.10.25.20) still times out on 443.
+VM details:
+- Name: workato-opa-01 (in vCenter vcenterrdp.pentera.rnd: "CSEIL | Surface Workato")
+- Network today: VLAN 226, IP 172.26.37.20
+- Ubuntu server for the Surface onboarding automation. It reads one Redash query once an hour (read-only).
 
-**Request**
-1. Confirm that a host on VLAN 35 can reach `redash.pentera.io` on 443 today, and that this VM is allowed on VLAN 35. If it helps, give me a
-   temporary static IP, mask and gateway on VLAN 35 and I'll repeat the test myself (second adapter only, removed afterwards).
-2. If the test works, move VM `workato-opa-01` (vCenter `vcenterrdp.pentera.rnd`, VM "CSEIL | Surface Workato", today on port group "VLAN 226") to VLAN 35.
-   I have access to this VM in vCenter and can switch the network adapter myself in an agreed window, if you prefer.
-3. Give me the new IP address, mask, gateway and DNS before the change, and agree a time with me, so I can update
-   the VM's own settings (web page and SSH access are tied to the IP).
-4. After the move, confirm the VM can open HTTPS (443) to `redash.pentera.io`.
+What we know:
+- The firewall rule VLANs35&226_to_AWS was added in tickets 16160 and 16350, but the VM still times out to redash.pentera.io.
+- DevOps (Erez Yehezkel) prefers not to open a new path on the AWS side and agreed we should try VLAN 35 first, through IT.
+- I tested a temporary second network adapter on VLAN 35: it got no DHCP address. I removed it; the VM is back on VLAN 226 only.
 
-**What must keep working after the move**
-- SSH (22) to the VM from the VPN (my laptop).
-- HTTPS on port 8443 to the VM from the VPN (internal page used by me and one colleague).
-- Outbound HTTPS (443) to Salesforce (`*.my.salesforce.com`, `login.salesforce.com`), which works today.
+What I need from you:
+1. Does VLAN 35 reach redash.pentera.io on port 443? Can this VM be on VLAN 35?
+2. If yes: a static IP for the VM on VLAN 35 (IP, subnet mask, gateway, DNS).
+3. A time for the change. I can switch the network adapter in vCenter myself, or you can do it.
 
-**Not needed:** no inbound access from the internet, no new firewall rule into the AWS management account, no change to Redash.
+After the change the VM still needs: SSH (22) and HTTPS on port 8443 from the VPN, and outbound HTTPS to Salesforce.
 
-**What the VM does with Redash:** read-only. It reads one saved query once an hour with its own read-only key. It never creates, edits or
-deletes anything in Redash.
-
-If VLAN 35 is not possible for this VM, please tell me why, and I'll go back to DevOps for another option.
+If VLAN 35 is not the right option, please tell me what is.
 
 Thanks,
 Milton Stevenson
