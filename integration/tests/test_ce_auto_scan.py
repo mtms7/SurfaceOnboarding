@@ -319,7 +319,7 @@ class WakeOnSignInTests(unittest.TestCase):
 
 class OnboardedSummaryTests(base.Base):
     """The lists and the CO page say which COs this dashboard already onboarded, from recorded evidence (never the clone alone:
-    the clone is a nightly snapshot, so a fresh create is not in it yet)."""
+    the clone is a twice-daily copy, so a fresh create is not in it yet)."""
 
     def done(self, stage=None, uuid=True):
         self.record("readback_verified", account_uuid=UUID)

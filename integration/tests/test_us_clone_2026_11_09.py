@@ -273,14 +273,15 @@ class StatusAndRefreshTests(TempRoot):
     def test_us_refresher_is_separate_from_eu(self):
         autorefresh.reset()
         self.addCleanup(autorefresh.reset)
-        result = autorefresh.tick(NOW, age_seconds=lambda: None, collect_once=lambda: {"result": "redash_unreachable"},
+        at = NOW + timedelta(hours=1)  # NOW is 15:00 Israel time: the clone reload window (no attempt there since 2026-12-09)
+        result = autorefresh.tick(at, age_seconds=lambda: None, collect_once=lambda: {"result": "redash_unreachable"},
                                   refresher=autorefresh.US)
         self.assertEqual(result, "failed")
         self.assertEqual(autorefresh.status()["state"], "never")  # EU untouched
         self.assertIn("US clone auto-refresh failed", autorefresh.describe(autorefresh.US))
         self.assertEqual(autorefresh.describe(), "")
         # the EU refresher is not in backoff because the US one failed
-        self.assertEqual(autorefresh.tick(NOW, age_seconds=lambda: None, collect_once=lambda: {"result": "inventory_collected"}),
+        self.assertEqual(autorefresh.tick(at, age_seconds=lambda: None, collect_once=lambda: {"result": "inventory_collected"}),
                          "refreshed")
 
     def test_us_collect_once_fails_closed_when_unpinned(self):

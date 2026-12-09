@@ -3,9 +3,10 @@
 1. The VM applies the desktop's Surface Tenant Region rule: the snapshot publisher reads every published CO's region in one
    batched read-only query and stores it beside the CO's production inputs; the VM runner applies ``apply_region`` with it.
    A CO without a published region is "Region unknown: not checked" on the VM, never "Clear" (fail closed).
-2. The clone auto-refresh catches the daily clone load sooner: from 00:05 UTC until the stored data holds today's load it
+2. The clone auto-refresh catches each clone load sooner: from 15 min after a load until the stored data holds it, it
    collects every 15 min instead of 45 (GET passes; the collector's own 60-min re-run rule is unchanged), and the clone strip
-   says so and names the region the clone covers.
+   says so and names the region the clone covers. Since 2026-12-10 the clone loads twice a day, at 03:00 and 15:00 Israel
+   time (01:00 / 13:00 UTC in winter): the twice-daily rules themselves are in test_clone_twice_daily_2026_12_09.
 
 Hermetic: fake reads, fake clock and fake collector; nothing reads Salesforce, Redash or the VM.
 """
@@ -140,8 +141,22 @@ class VmRunnerRegionTests(unittest.TestCase):
         self.assertIsNone(match_module.region_of(runner.VM_REGION_UNKNOWN))
 
 
-DAY = datetime(2026, 11, 5, tzinfo=timezone.utc)
-YESTERDAY_LOAD = int(timedelta(hours=24, minutes=10).total_seconds())  # at 00:10 today: newest change 2026-11-04 00:00
+DAY = datetime(2026, 11, 5, tzinfo=timezone.utc)  # winter: the loads start 01:00 and 13:00 UTC (03:00 / 15:00 Israel)
+LOAD = DAY + timedelta(hours=1)                    # today's 03:00 Israel load
+YESTERDAY_AFTERNOON = DAY - timedelta(hours=12)    # newest change of yesterday's 15:00 load (EU data as of 14:00 Israel)
+
+
+def age(now, newest):
+    return int((now - newest).total_seconds())
+
+
+class _FixedNow(datetime):
+    """``datetime`` whose ``now`` is fixed (the dashboard strip reads the wall clock)."""
+    at = LOAD + timedelta(minutes=20)
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.at if tz is None else cls.at.astimezone(tz)
 
 
 class CatchUpTests(unittest.TestCase):
@@ -153,80 +168,82 @@ class CatchUpTests(unittest.TestCase):
         self.calls += 1
         return {"result": "inventory_unchanged", "refresh_failed": False}
 
-    def tick(self, now, age, data_age):
-        return auto.tick(now, age_seconds=lambda: age, collect_once=self.collect, data_age_seconds=lambda: data_age)
+    def tick(self, now, age_s, data_age):
+        return auto.tick(now, age_seconds=lambda: age_s, collect_once=self.collect, data_age_seconds=lambda: data_age)
 
-    def test_waiting_for_the_daily_load(self):
-        at = DAY + timedelta(minutes=10)
-        self.assertTrue(auto.waiting_for_daily_load(at, YESTERDAY_LOAD))
-        self.assertFalse(auto.waiting_for_daily_load(at, 5 * 60))                             # today's load is in
-        self.assertFalse(auto.waiting_for_daily_load(DAY + timedelta(minutes=3), YESTERDAY_LOAD))  # before 00:05
+    def test_waiting_for_the_load(self):
+        at = LOAD + timedelta(minutes=20)
+        self.assertTrue(auto.waiting_for_load(at, age(at, YESTERDAY_AFTERNOON)))
+        self.assertTrue(auto.waiting_for_daily_load(at, age(at, YESTERDAY_AFTERNOON)))       # the former name still works
+        self.assertFalse(auto.waiting_for_load(at, age(at, DAY)))                             # today's load is in
+        self.assertFalse(auto.waiting_for_load(LOAD + timedelta(minutes=10), age(at, YESTERDAY_AFTERNOON)))  # before +15 min
         for unknown in (None, -1, True, "x"):
-            self.assertFalse(auto.waiting_for_daily_load(at, unknown), unknown)
+            self.assertFalse(auto.waiting_for_load(at, unknown), unknown)
 
     def test_catch_up_collects_every_15_min_not_every_minute(self):
-        start = DAY + timedelta(minutes=10)
-        data_age = lambda now: int((now - (DAY - timedelta(days=1))).total_seconds())  # newest change: yesterday 00:00
-        self.assertEqual(self.tick(start, 20 * 60, data_age(start)), "refreshed")    # Redash result 20 min old: 45-min rule
-        for minutes in range(1, 15):                                                  # would skip, catch-up collects once
+        start = LOAD + timedelta(minutes=15)
+        self.assertEqual(self.tick(start, 20 * 60, age(start, YESTERDAY_AFTERNOON)), "refreshed")  # 45-min rule would skip
+        for minutes in range(1, 15):
             now = start + timedelta(minutes=minutes)
-            self.assertEqual(self.tick(now, 20 * 60, data_age(now)), "skipped_fresh", minutes)
+            self.assertEqual(self.tick(now, 20 * 60, age(now, YESTERDAY_AFTERNOON)), "skipped_fresh", minutes)
         now = start + timedelta(minutes=15)
-        self.assertEqual(self.tick(now, 20 * 60, data_age(now)), "refreshed")
+        self.assertEqual(self.tick(now, 20 * 60, age(now, YESTERDAY_AFTERNOON)), "refreshed")
         self.assertEqual(self.calls, 2)
 
-    def test_once_today_is_in_the_45_min_rule_is_back(self):
-        now = DAY + timedelta(hours=1)
-        self.assertEqual(self.tick(now, 20 * 60, 3600), "skipped_fresh")
-        self.assertEqual(self.tick(now + timedelta(minutes=30), 50 * 60, 3600 + 1800), "refreshed")
+    def test_once_the_load_is_in_the_45_min_rule_is_back(self):
+        now = LOAD + timedelta(hours=1)
+        self.assertEqual(self.tick(now, 20 * 60, age(now, DAY)), "skipped_fresh")
+        later = now + timedelta(minutes=30)
+        self.assertEqual(self.tick(later, 50 * 60, age(later, DAY)), "refreshed")
         self.assertEqual(self.calls, 1)
 
     def test_without_a_data_age_reader_nothing_changes(self):
-        now = DAY + timedelta(minutes=10)
+        now = LOAD + timedelta(minutes=20)
         self.assertEqual(auto.tick(now, age_seconds=lambda: 20 * 60, collect_once=self.collect), "skipped_fresh")
         self.assertEqual(self.calls, 0)
 
     def test_a_failing_data_age_reader_is_ignored(self):
         def broken():
             raise OSError("unreadable")
-        now = DAY + timedelta(minutes=10)
+        now = LOAD + timedelta(minutes=20)
         self.assertEqual(auto.tick(now, age_seconds=lambda: 20 * 60, collect_once=self.collect, data_age_seconds=broken),
                          "skipped_fresh")
 
     def test_backoff_still_wins(self):
         def fail():
             raise RuntimeError("down")
-        now = DAY + timedelta(minutes=10)
-        self.assertEqual(auto.tick(now, age_seconds=lambda: None, collect_once=fail, data_age_seconds=lambda: YESTERDAY_LOAD),
-                         "failed")
-        self.assertEqual(self.tick(now + timedelta(minutes=2), None, YESTERDAY_LOAD), "skipped_backoff")
+        now = LOAD + timedelta(minutes=20)
+        stale = age(now, YESTERDAY_AFTERNOON)
+        self.assertEqual(auto.tick(now, age_seconds=lambda: None, collect_once=fail, data_age_seconds=lambda: stale), "failed")
+        self.assertEqual(self.tick(now + timedelta(minutes=2), None, stale), "skipped_backoff")
 
 
 class CloneStripTests(unittest.TestCase):
-    def strip(self, info, waiting, vm=False, enabled=True):
-        with patch.object(dashboard, "_clone_status", return_value=info), \
-                patch.object(auto, "waiting_for_daily_load", return_value=waiting), \
-                patch.object(auto, "enabled", return_value=enabled), \
-                patch.object(dashboard, "vm_mode", return_value=vm):
+    def strip(self, info, at=None, vm=False, enabled=True):
+        clock = type("Clock", (_FixedNow,), {"at": at or _FixedNow.at})
+        with patch.object(dashboard, "_clone_status", return_value=info),                 patch.object(dashboard, "datetime", clock),                 patch.object(auto, "enabled", return_value=enabled),                 patch.object(dashboard, "vm_mode", return_value=vm):
             return dashboard._clone_strip()
 
-    INFO = {"state": "fresh", "age_seconds": 600, "data_age_seconds": 25 * 3600, "limit_seconds": 21600, "reason": ""}
+    def info(self, newest):
+        return {"state": "fresh", "age_seconds": 600, "data_age_seconds": age(_FixedNow.at, newest),
+                "limit_seconds": 21600, "reason": ""}
 
     def test_the_strip_names_the_region_and_the_catch_up(self):
         from integration.tests.test_us_clone_2026_11_09 import unpinned
 
         with unpinned():  # US query switched off: the strip says EU only (pinned: test_us_clone_2026_11_09)
-            html = self.strip(self.INFO, waiting=True)
+            html = self.strip(self.info(YESTERDAY_AFTERNOON))
         self.assertIn("Covers EU (app.pentera.io) only", html)
-        self.assertIn("clone load (about 00:00 UTC) is not in this data yet; the dashboard reads Redash every 15 min", html)
+        self.assertIn("The 03:00 Israel clone load (01:00 UTC) is not in this data yet; EU data is expected as of about "
+                      "02:00 Israel (00:00 UTC); the dashboard reads Redash every 15 min", html)
 
     def test_the_vm_does_not_promise_a_refresh(self):
-        html = self.strip(self.INFO, waiting=True, vm=True)
-        self.assertIn("is not in this data yet.", html)
+        html = self.strip(self.info(YESTERDAY_AFTERNOON), vm=True)
+        self.assertIn("is not in this data yet; EU data is expected as of about 02:00 Israel (00:00 UTC).", html)
         self.assertNotIn("every 15 min", html)
 
-    def test_no_note_once_today_is_in(self):
-        self.assertNotIn("not in this data yet", self.strip(self.INFO, waiting=False))
+    def test_no_note_once_the_load_is_in(self):
+        self.assertNotIn("not in this data yet", self.strip(self.info(DAY)))
 
 
 if __name__ == "__main__":

@@ -123,7 +123,7 @@ GATE_TEXT = {
     "clone_stale": "The Redash clone is older than 6 hours or unusable: refresh it.",
     "duplicate_in_production": ("The production clone holds a tenant with this name, or a live tenant on its domain that is not "
                                 "retired (renamed with deprecated, Trial, POV, Evaluation, disabled or deleted): see the production "
-                                "match. A BackOffice rename shows here once the clone's daily data copy includes it."),
+                                "match. A BackOffice rename shows here once the clone's twice-daily data copy includes it."),
     "duplicate_check_unavailable": "The production duplicate check has no usable answer for this CO yet: nothing is allowed.",
     "dry_run_required": "No passing production dry run is recorded for this CO and approval.",
     "dry_run_old": "The passing dry run is older than 24 hours: run it again.",
@@ -1180,7 +1180,7 @@ AUTO_SCAN_TEXT = {
     "finished": "The clone shows the CE scan finished; the stage moves ran.",
     "finished_with_errors": "The clone shows the CE scan finished with errors; the stage moves ran.",
     "running": "The clone shows the CE scan still running.",
-    "not_yet": "The clone shows no finished CE scan yet (it is a nightly snapshot); checked again later.",
+    "not_yet": "The clone shows no finished CE scan yet (it is a twice-daily copy, 03:00 and 15:00 Israel time); checked again later.",
     "unknown": "The clone shows a CE scan status this dashboard does not know; nothing moved.",
     "clone_row_unavailable": "The clone has no single readable row for this Account UUID; nothing moved.",
     "clone_stale": "The clone is stale or unusable; nothing moved.",
@@ -1211,7 +1211,7 @@ def auto_scan_candidates(parent: Path) -> list[str]:
 
 # Automatic BackOffice CE scan check in the kept production window (owner request 2026-10-30). Live CO-0801: the CE scan
 # started 16 min after the create and ran 10 min, so the first look is at 20 min, then every 5 min until 90 min. After that
-# only a sign-in (the Salesforce session turning Ready) looks once more; the nightly clone check and the button remain.
+# only a sign-in (the Salesforce session turning Ready) looks once more; the twice-daily clone check and the button remain.
 KEPT_SCAN_FIRST = timedelta(minutes=20)
 KEPT_SCAN_EVERY = timedelta(minutes=5)
 KEPT_SCAN_UNTIL = timedelta(minutes=90)
@@ -1293,7 +1293,7 @@ def auto_scan_finish(inputs: Inputs, load_clone: Callable[[], Mapping[str, Any] 
 
 SCAN_WORDS = {"finished": "finished", "finished_with_errors": "finished with errors", "running": "running",
               "not_yet": "no finished scan in the clone yet", "unknown": "status not recognised",
-              "clone_row_unavailable": "this tenant is not in the clone yet (it is a nightly snapshot)"}
+              "clone_row_unavailable": "this tenant is not in the clone yet (it is a twice-daily copy)"}
 
 
 def onboarded_summary(parent: Path, co: str, clone_payload: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
@@ -1301,7 +1301,7 @@ def onboarded_summary(parent: Path, co: str, clone_payload: Mapping[str, Any] | 
 
     ``{"label", "css", "text", "stage", "scan"}`` from the create record, the UUID-write log and the stage log; with the
     clone payload, also the CE scan state from the clone row (never guessed without it). A tenant created today is not in
-    the nightly clone yet, so the clone is never what makes a CO "onboarded"."""
+    the twice-daily clone yet, so the clone is never what makes a CO "onboarded"."""
     from . import ce_clone_scan
 
     try:

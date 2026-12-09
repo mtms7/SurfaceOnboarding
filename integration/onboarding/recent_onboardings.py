@@ -399,7 +399,7 @@ def panel_html(items: list[Mapping[str, Any]] | None, now: datetime, names: Mapp
             status += ("<span class='why'><span class='chip chip-info'>changed since "
                        + escape("yesterday" if changed == _yesterday(today) else changed) + "</span></span>")
         rows.append("<li>" + left + "<div class='items'>" + status + "</div></li>")
-    return (head + "<ul>" + "".join(rows) + "</ul><p class='muted'>Read-only: the nightly clone (EU, then US) and this "
+    return (head + "<ul>" + "".join(rows) + "</ul><p class='muted'>Read-only: the twice-daily clone (EU, then US) and this "
             "dashboard's own records and BackOffice reads. Checked once a day by itself; the history is kept locally.</p>"
             "</details></section>")
 

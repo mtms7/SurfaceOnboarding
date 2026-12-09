@@ -5,7 +5,7 @@ Pure apart from reading local files. Two sources feed the SAME checks:
 * ``live``: the tenant's own BackOffice row (and its Duration Per Scan list), read read-only in the kept, signed-in
   production window on the PC (``--production-scan-check --kept-window-only``). Each read appends ONE masked line to
   ``AUDIT_LOG`` (booleans, enum words, numbers and times only; never a name, domain, email, UUID or token).
-* ``clone``: the nightly Redash production clone (a day behind, but readable on the VM without the PC).
+* ``clone``: the twice-daily Redash production clone (up to about half a day behind, but readable on the VM without the PC).
 
 For every check the newer source with a known value wins. Which COs: every verified dashboard create (CE-only New, Case 3
 New) from the last ``LOOKBACK`` (3 days), plus any create from the last ``FIRST_LOOKBACK`` (30 days) that still has an open
@@ -521,7 +521,7 @@ def card_html(item: Mapping[str, Any], reference: str | None = None, may_confirm
             "<h2 id='co-audit-title' class='pill'>After onboarding: BackOffice audit</h2>" + chip + "</div><ul>"
             + "".join(rows) + "</ul>" + note
             + "<p class='muted'>Read-only. Live BackOffice reads run by themselves in the kept, signed-in automation window on the "
-              "PC; the clone is the nightly copy (also read on the VM). The newer known value is shown.</p></section>")
+              "PC; the clone is the twice-daily copy (also read on the VM). The newer known value is shown.</p></section>")
 
 
 def views_for(parent: Path, cos: Iterable[str], clone_rows_by_uuid: Callable[[str], Any] | None,

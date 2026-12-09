@@ -555,7 +555,7 @@ def ce_edit_note(parent: Path, co: str) -> str | None:
 
 def clone_tenant(parent: Path, co: str) -> Mapping[str, Any] | None:
     """The production clone row of this CO's verified tenant (matched by the recorded Account UUID), or None: not in the
-    clone yet (it is a nightly copy), no verified create, or anything unreadable. Read-only, local files only."""
+    clone yet (it is a twice-daily copy), no verified create, or anything unreadable. Read-only, local files only."""
     from datetime import timedelta
 
     from . import leonardo_inventory as inventory

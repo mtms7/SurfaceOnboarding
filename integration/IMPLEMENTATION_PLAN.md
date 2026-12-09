@@ -3023,3 +3023,46 @@ Then, one go each: Onboarding Completed for CO-0831/0806/0813/0816/0825/0801 (go
 - **VLAN 35 test step 3 (probe) 2026-12-09, owner go "steps 2-3":** owner added Network adapter 2 on VLAN 35 (vCenter shows VLAN 226 + VLAN 35); new NIC = ens224 (MAC ...:73:9c). Probe: redash resolves 10.10.16.23 / 10.10.25.20 (fourth ALB pair), builds 10.10.22.71 / 10.10.27.252; ens224 moved into netns, UP, link-local only; **no DHCP offer on VLAN 35 within ~40 s** (no DHCP there or the port blocks this VM), so Redash was not tested from VLAN 35. Cleanup OK: netns removed, ens224 down/no address, default still via 172.26.0.1 dev ens192, SSH fine. **Next:** owner removes adapter 2 (step 4); ask IT on the ticket for a temporary static test IP/mask/gateway on VLAN 35 (or confirm VLAN 35 reaches Redash from an existing host).
 - **VLAN 35 test step 4 2026-12-09:** owner removed Network adapter 2; VM back to one adapter on VLAN 226. Waiting on IT for a static test IP on VLAN 35 (or confirmation that VLAN 35 reaches Redash).
 - **IT ticket 16729 submitted 2026-12-09 (owner, pentera-internal-helpdesk Zendesk, IT Support request):** simplified text from docs/67 (subject "Move VM workato-opa-01 to VLAN 35 ..."): asks whether VLAN 35 reaches redash.pentera.io:443 and the VM may be there, a static IP/mask/gateway/DNS, and a change window. **Waiting on IT.**
+- **Agenda for the Salesforce call 2026-12-16 prepared (owner go "Prepare the agenda"; nothing sent):** `docs/68_AGENDA_SALESFORCE_CALL_2026-12-16.md` (30 min: why, user, permission set, JWT sign-in, 5 open questions, owners/dates; checklist). Owner decision flagged: key on the VM first (unattended goal) instead of Windows first (docs/65). Reply to the 2026-11-12 email not checked (Gmail connector needs reconnect).
+
+### Handoff 2026-12-09 evening (continue here)
+
+- **Slack thank-you sent by the owner** (group DM Erez/Ishay/Omer, C0CQR55B6H1, 2026-12-09 12:59 PST): thanks for the twice-a-day refresh; duplicate check now catches same-day tenants; our hourly read at :51 avoids the 15:00-15:15 window; Erez told IT ticket opened for VLAN 35. No Slack draft saved (owner sent it himself).
+- **State now:** VM on r42 (VLAN 226, 172.26.37.20); VM data current (Salesforce SSO session from 2026-12-09, memory-only, lost on reboot/expiry); PC still the only Redash collector (hourly :51, stops when the PC is off VPN). Commits 714186f + cfa1485 on main, **not pushed**. `docs/68` agenda and this handoff uncommitted.
+- **Waiting on others:** IT ticket 16729 (VLAN 35 reach + static IP + window); Salesforce team call 2026-12-16 (integration user `surface-oi@pentera.io`, agenda docs/68); owner decision before the call: integration-user key on the VM first (recommended) or the Windows PC first.
+- **New work item: adapt to the twice-a-day clone (from Thu 2026-12-10).** Ishay: Surface prod clones (EU attack/mgmt-prod-clone, US attack/mgmt-prod-us-clone) refresh at 03:00 and 15:00 **Israel time** (Asia/Jerusalem; 01:00 / 13:00 UTC in winter, 00:00 / 12:00 UTC in summer); after 15:00 EU data is as of 14:00, US as of 12:00 (Israel time); each clone is unavailable ~5 min between 15:00 and 15:15. Presale clones unchanged (03:00 only). Code still assumes one load a day:
+  - `tools/clone_autorefresh.py`: docstring + `CATCHUP_FROM` (00:05 UTC) + `waiting_for_daily_load()` (midnight UTC) = catch-up only after a midnight-UTC load; needs both loads, Israel-time based (DST-safe), the 15:00-15:15 Israel window treated as expected (no collect in it, a failure there is not a real failure), and per-region expected data time (EU 14:00, US 12:00 Israel). Tests: `integration/tests/test_clone_autorefresh.py`, `test_us_clone_2026_11_09.py`.
+  - `integration/onboarding/production_views.py` `DATA_LIMIT_SECONDS = 36 h` ("nightly snapshot"): wording; tightening the limit is a gate change = owner decision, not proposed without approval.
+  - PC hourly task (`tools/run_clone_push.ps1`, `register_clone_push_task.ps1`) at :51: outside the window; check the first run after 13:00 UTC picks up the midday data (collector re-runs Redash only when its cached result is > 60 min).
+  - Create gate `CLONE_MAX_AGE = 6 h` (`production_create.py`) measures our collection time: unchanged.
+  - Verify first, read-only, after 2026-12-10 13:15 UTC: newest `data_latest_modified` in the EU and US snapshots moves to ~12:00 UTC (EU) / ~10:00 UTC (US).
+
+### Handoff 2026-12-09 night: twice-a-day clone, code and tests (continue here)
+
+- **Done locally (owner go "A-C", 2026-12-09), not committed, not pushed. No external write; Redash not used:**
+  - `tools/clone_autorefresh.py`:
+    - Loads at 03:00 and 15:00 Israel time (`LOAD_TIMES`, `zoneinfo` Asia/Jerusalem, daylight-saving safe).
+    - `waiting_for_load()` replaces `waiting_for_daily_load()` (the old name is kept as an alias). Catch-up runs from 15 min after a load until the newest change is later than the previous load's start, every 15 min.
+    - `in_quiet_window()`: 15:00-15:15 Israel. `tick()` returns `skipped_window`, even for the forced start pass, and `run_loop` keeps that force for the first pass after the window. A failure that starts or ends in the window becomes state `window` / `window_failed` ("expected, not a failure"); the 5-min backoff still applies.
+    - `expected_data_as_of()`: after 15:00, EU 14:00 and US 12:00 Israel; after 03:00, EU 02:00 (observed 2026-12-09 00:02 UTC); US morning unknown, so None (never guessed). Words come from `catchup_note()` / `window_note()`.
+    - No Israel zone: no catch-up and no window skip, only the 45-min rule.
+  - Dashboard: `_clone_load_notes()` puts the window note (EU strip) and the catch-up note with the expected data time on the EU strip and the US chip.
+  - "nightly / a day behind" wording changed to "twice-daily (03:00 and 15:00 Israel)" in production_views, production_create_ui, case3_followup, post_onboard_audit, recent_onboardings, the dashboard and 3 test docstrings.
+  - **Gates unchanged** (pinned by a test): `DATA_LIMIT_SECONDS` 36 h, `CLONE_LIMIT_SECONDS` 6 h, `production_create.CLONE_MAX_AGE` 6 h. The PC task `run_clone_push.ps1` (:51) is unchanged (option D, the window guard in the .ps1, not taken).
+- **Tests:**
+  - New `integration/tests/test_clone_twice_daily_2026_12_09.py`: Israel DST days 2026-03-27 and 2026-10-25, window edges, both loads, per-region expected time, window failure, run_loop force, no-zone fail-closed, strip words, gates.
+  - Rewritten: `test_vm_region_and_catchup_2026_11_05` CatchUp/CloneStrip tests (the old ones assumed midnight UTC).
+  - `test_us_clone_2026_11_09` refresher test moved +1 h: its NOW, 2026-10-17 12:00 UTC, is 15:00 Israel = the window.
+  - Full suite with sf hidden, Python312: **4286 OK, 14 skipped** (2026-12-09).
+- **Found (read-only):**
+  - The dashboard is not running on the PC, so the auto-refresh job is idle. The hourly task (:51, EU query 253 only, `--cached-ok`) is the only collector. Redash's own schedule of 253 runs at :13, inside the window at 13:13 UTC; the :51 run re-runs the query if that result is more than 60 min old.
+  - **Nothing collects the US clone:** the newest US snapshot on the PC was captured 2026-11-25 01:44 UTC (data to 2026-11-22).
+- **Open, owner decisions:**
+  - (1) **Decided 2026-12-09 (owner): one US collect.** On Thu 2026-12-10, after 13:15 UTC (never 13:00-13:15), run one read-only `tools/redash_inventory_collector.py --collect --region us` (saved query 257). The DPAPI key file for 257 is present (existence checked only, never read). If Redash's cached result for 257 is more than 60 min old, the collector re-runs the saved query, as for 253. One run only, no retry loop; a failure is recorded as its reason code.
+  - (2) Tightening `DATA_LIMIT_SECONDS` (proposal only: 26 h tolerates one missed load, as 36 h does today; 18 h flags any missed load).
+  - (3) Commit when asked; owner pushes.
+- **Next (read-only, after Thu 2026-12-10 13:15 UTC):**
+  - `clone-push.log`: the 13:51 run shows `collect exit=0`.
+  - The newest EU snapshot's `data_latest_modified` is ~12:00 UTC.
+  - After the one US collect, the newest US snapshot's `data_latest_modified` is ~10:00 UTC.
+  - Then append the result here.

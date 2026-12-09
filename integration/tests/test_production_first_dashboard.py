@@ -270,7 +270,7 @@ class LandingTests(unittest.TestCase):
         self.assertNotIn("<details open", panel[:panel.index("</section>")])
 
     def test_a_co_this_dashboard_onboarded_says_onboarded_with_its_stage_not_clear(self):
-        """The nightly clone does not hold a tenant created today, so the match says Clear; the recorded evidence wins."""
+        """The twice-daily clone may not hold a tenant created today, so the match says Clear; the recorded evidence wins."""
         from integration.onboarding import production_create_ui as create_ui
         self.env.write_record(record("CO-0785", "readback_verified"))
         before = self.row_of(self.page(), "CO-0785")

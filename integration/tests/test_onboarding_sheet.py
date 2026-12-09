@@ -622,7 +622,7 @@ class OnboardedGuideTests(unittest.TestCase):
         self.assertEqual((uuid_check["status"], uuid_check["label"]), ("ok", "Account UUID"))
 
     def test_a_co_this_dashboard_onboarded_has_no_blocked_uuid_row(self):
-        """The nightly clone may not hold today's create, so the sheet says UUID "Already set": the recorded evidence wins."""
+        """The twice-daily clone may not hold today's create, so the sheet says UUID "Already set": the recorded evidence wins."""
         result = self.guide(match={"status": "uuid_not_in_clone", "reason": "x", "candidates": []})
         uuid_check = next(item for item in result["checks"] if item["label"] in ("Account UUID", "Account UUID empty"))
         self.assertEqual(uuid_check["status"], "blocked")

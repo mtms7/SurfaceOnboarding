@@ -6526,7 +6526,7 @@ def _clone_precheck_section(clone: object) -> str:
     if result == "production_clone_no_match":
         return (title + "<p class='note'>No match among " + escape(str(clone.get("tenants_checked"))) + " production "
                 "tenants (data as of " + escape(str(clone.get("captured_at") or "—")) + "). This is not a clearance: "
-                "the clone can be up to a day behind, and a production onboarding still runs its own live check.</p>")
+                "the clone can be up to about half a day behind (it loads at 03:00 and 15:00 Israel time), and a production onboarding still runs its own live check.</p>")
     return (title + "<div class='banner banner-warn'><strong>No answer:</strong> the production clone is not usable "
             "(<code>" + escape(str(clone.get("reason") or result))
             + "</code>). A production onboarding would be blocked until it is (fail closed).</div>")
@@ -6780,7 +6780,7 @@ def render_inventory(query: str = "", notice: str = "", *, sort: str = "", direc
         status_cell = ("<span class='chip " + _SCAN_CHIP.get(status.upper(), "chip-neutral") + "'>" + escape(status.title()) + "</span>"
                        if status else "<span class='muted'>—</span>")
         live_scan = _audit_live_by_uuid().get(str(tenant.get("account_uuid") or "").strip().lower())
-        if live_scan:  # post-onboarding audit: the newer BackOffice read beside the nightly clone's word
+        if live_scan:  # post-onboarding audit: the newer BackOffice read beside the twice-daily clone's word
             status_cell += ("<span class='sub'>clone · BackOffice " + escape(str(live_scan["status"]).title()) + " "
                             + escape(live_scan["at"][5:16].replace("T", " ")) + "Z</span>")
         interval = str(tenant.get("scanning_interval") or "—").replace("_", " ").casefold()
@@ -6927,7 +6927,7 @@ def _tm_row_details(tenant: dict, licence: dict, tenant_scan: dict, live_scan: d
              ("Account", state),
              ("Licence start", _inventory_date(licence.get("start_date"))),
              ("Last scan duration", _inventory_duration(tenant_scan.get("duration_ms")))]
-    if live_scan:  # post-onboarding audit: the newer BackOffice read beside the nightly clone's word
+    if live_scan:  # post-onboarding audit: the newer BackOffice read beside the twice-daily clone's word
         facts.append(("BackOffice", escape(str(live_scan.get("status") or "").title()) + " "
                       + escape(str(live_scan.get("at") or "")[5:16].replace("T", " ")) + "Z"))
     return ("<details class='tm-more'><summary>Details</summary><dl>"
@@ -8146,14 +8146,28 @@ def _clone_strip() -> str:
             "<p class='note'>No production check is trusted until the clone is fresh. Refresh it with " + _collect_hint_html() + ".</p>")
     if info["state"] != "fresh" and clone_autorefresh.describe():
         note += "<p class='note'>" + escape(clone_autorefresh.describe()) + "</p>"
-    if info["state"] != "unusable" and clone_autorefresh.waiting_for_daily_load(datetime.now(timezone.utc),
-                                                                                  info.get("data_age_seconds")):
-        note += ("<p class='note'>Today's clone load (about 00:00 UTC) is not in this data yet"
-                 + ("" if vm_mode() or not clone_autorefresh.enabled() else
-                    "; the dashboard reads Redash every 15 min until it arrives") + ".</p>")
+    note += _clone_load_notes(info, "EU")
     us_chip, us_note = _us_clone_chip()
     return ("<div class='strip'>" + chip + "<span class='chip chip-neutral'>Source: Redash, personal data removed</span>"
             + us_chip + "</div>" + note + us_note)
+
+
+def _clone_load_notes(info: dict, region: str) -> str:
+    """The twice-daily load notes under a region's clone chip (from 2026-12-10: 03:00 and 15:00 Israel time): the reload
+    window (EU strip only, it is the same for both clones) and the catch-up while the latest load is not in the data yet."""
+    now = datetime.now(timezone.utc)
+    reads = not vm_mode() and clone_autorefresh.enabled()
+    note = ""
+    window = clone_autorefresh.window_note(now) if region == "EU" else ""
+    if window:
+        note += ("<p class='note'>" + escape(window) + ("; no auto-refresh is tried until 15:15" if reads else "")
+                 + ".</p>")
+    if info.get("state") != "unusable" and clone_autorefresh.waiting_for_load(now, info.get("data_age_seconds")):
+        words = clone_autorefresh.catchup_note(now, region)
+        if words:
+            note += ("<p class='note'>" + escape(words)
+                     + ("; the dashboard reads Redash every 15 min until it arrives" if reads else "") + ".</p>")
+    return note
 
 
 US_CLONE_HINT = "tools/redash_inventory_collector.py --collect --region us"
@@ -8185,6 +8199,7 @@ def _us_clone_chip() -> tuple[str, str]:
         described = clone_autorefresh.describe(clone_autorefresh.US)
         if described:
             note += "<p class='note'>" + escape(described) + "</p>"
+    note += _clone_load_notes(info, "US")
     return chip, note
 
 
@@ -8413,14 +8428,14 @@ def render_onboard_queue(flt: str = "", sort: str = "", direction: str = "", fil
         row, ref, check = item["row"], item["ref"], item["check"]
         product, kind = row.get("Onboarding_Product__c"), row.get("Onboarding_Type__c")
         start = (starts or {}).get(ref) if starts is not None else None
-        created_here = False  # a create this dashboard recorded and verified: done, whatever the nightly clone shows
+        created_here = False  # a create this dashboard recorded and verified: done, whatever the twice-daily clone shows
         if item["supported"]:
             checks = (_chip(check["css"], check["label"])
                       + ("<span class='sub'>" + escape(check["reason"]) + "</span>"
                          if (check["blocked"] or check["code"] == "onboarded") and check["reason"] else ""))
             if item["create"]["code"] in production_views.CREATED_OUTCOMES:
                 onboarded = create_ui.onboarded_summary(production_records_parent(), ref, clone_payload)
-                if onboarded is not None:  # recorded evidence beats "Clear": the nightly clone cannot hold today's create
+                if onboarded is not None:  # recorded evidence beats "Clear": the twice-daily clone may not hold today's create yet
                     created_here = True
                     checks = _chip(onboarded["css"], onboarded["label"]) + "<span class='sub'>" + escape(onboarded["text"]) + "</span>"
             if not created_here and item["hand_entered"] and check["code"] == "uuid_not_in_clone":
@@ -9895,7 +9910,7 @@ def _production_dry_run_html(reference: str, row: dict[str, str | None] | None) 
 
 
 _STAGE_MOVE_LOCK = Lock()  # one CE stage move at a time: the BackOffice check's follow-up and the background job
-AUTO_SCAN_INTERVAL_SECONDS = 600  # the clone is a nightly snapshot read hourly: a 10 minute look is plenty
+AUTO_SCAN_INTERVAL_SECONDS = 600  # the clone is a twice-daily copy read hourly: a 10 minute look is plenty
 AUTO_SCAN_STATE: dict[str, dict[str, Any]] = {}  # per CO, the last automatic clone check: {"scan", "at", "hold_until"?}
 AUTO_SCAN_HOLD_SECONDS = 24 * 3600  # a CO whose stage was moved by hand is not re-read every interval
 # Owner request 2026-10-28: also check at once when the owner signs in (the Salesforce session turns Ready after Prepare
@@ -10016,7 +10031,7 @@ def _kept_scan_tick(now: datetime | None = None) -> str | None:
 
 # --- Post-onboarding audit (owner request + go 2026-11-06) -----------------------------------------------------------------
 # Every verified dashboard create from the last 3 days (30 while something is still open) is audited from two sources: the
-# nightly clone (also on the VM, no PC needed) and, whenever the PC's production window is kept and signed in, a read-only
+# twice-daily clone (also on the VM, no PC needed) and, whenever the PC's production window is kept and signed in, a read-only
 # live read of the tenant row through the SAME --production-scan-check --kept-window-only run (one CO at a time, never during
 # a create). A Case 3 CO whose Surface and CE scans are both done moves Account Scanning -> Scan Completed Successfully
 # (case3_followup.after_scan_finished: guarded, one write, read back, never retried). Nothing is written to BackOffice.

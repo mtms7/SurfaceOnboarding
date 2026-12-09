@@ -24,7 +24,8 @@ from .production_create_record import (
     RECORDS_SUBDIR, ProductionCreateRecordError, editable_parameters, list_records, load)
 
 CLONE_LIMIT_SECONDS = int(inventory.PRODUCTION_GATE_MAX_AGE.total_seconds())
-DATA_LIMIT_SECONDS = 36 * 3600  # newest change in the cloned data: the clone is a nightly snapshot, so older means it failed
+DATA_LIMIT_SECONDS = 36 * 3600  # newest change in the cloned data: the clone loads twice a day (03:00 and 15:00 Israel time,
+# from 2026-12-10), so older means its loads failed. Kept at 36 h: tightening it is a gate change (owner decision).
 DISPLAY_MAX_AGE = timedelta(days=3650)  # any snapshot is loaded for display; staleness is shown, not hidden
 MAX_TEXT = 160
 MAX_LIST = 20
@@ -487,7 +488,7 @@ def clone_status(root: Path, now: datetime, region: str = "EU") -> dict[str, Any
     ``{"state": "fresh" | "stale" | "unusable", "captured_at", "age_seconds", "data_age_seconds", "limit_seconds": 21600,
     "data_limit_seconds": 129600, "reason", "label"}``. ``age_seconds`` is when Redash last ran the query (exactly 6 h is
     still fresh: the gate uses ``age <= 6 h``); ``data_age_seconds`` is the age of the newest change in the cloned data
-    (docs/56 step 4): the query can run hourly while the cloned database is a day old. Fresh needs BOTH; an unknown data
+    (docs/56 step 4): the query can run hourly while the cloned database is half a day old (it loads at 03:00 and 15:00 Israel time). Fresh needs BOTH; an unknown data
     age is stale (``data_age_unknown``). Any problem with the snapshot is "unusable" with the loader's reason code.
     ``region`` "US" reads the US clone (``prod-clone-us``, owner request 2026-11-09); a snapshot of the wrong region is
     unusable (``inventory_snapshot_wrong_region``).
