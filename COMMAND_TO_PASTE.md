@@ -1,3 +1,130 @@
+# Test VLAN 35 -> Redash from the VM WITHOUT moving its working network (2026-12-09) - each step ONLY after the owner's go
+
+Idea: keep Network adapter 1 on VLAN 226 (SSH, LAN page, PC push keep working). Add a temporary SECOND adapter on VLAN 35; the script puts only
+that adapter in a private network namespace, gets a VLAN 35 address by DHCP, tests HTTPS to redash.pentera.io from there, then cleans up.
+No Redash key, no credential, status codes only. IT ticket (docs/67) is still open: this is your call; consider noting the test in the ticket.
+Pentera VPN on. NEW PC PowerShell tab for each step. `workato` password, then sudo password, typed by you.
+
+## Step 1 - PC: upload the script and run the read-only check (changes nothing)
+
+    ssh workato@172.26.37.20 'mkdir -p /tmp/vlan35'
+    scp "C:/Users/Milton Stevenson/Documents/Surface/Workato/integration/deployment/vm_pilot/_step33_vm_vlan35_probe.sh" workato@172.26.37.20:/tmp/vlan35/
+    ssh -t workato@172.26.37.20 "sudo bash /tmp/vlan35/_step33_vm_vlan35_probe.sh check"
+
+Expect: ens192 UP 172.26.37.20, default via ens192, netplan configures ens192 only, a DHCP client (dhclient or dhcpcd), both hosts 000.
+Paste the output to Claude. If netplan matches all adapters (e.g. `en*` with dhcp4), STOP: a new adapter would change the main routes.
+
+## Step 2 - vCenter: add a second adapter on VLAN 35 (adapter 1 stays VLAN 226)
+
+CSEIL | Surface Workato > ACTIONS > Edit Settings > ADD NEW DEVICE > Network Adapter > New Network: Browse > VLAN 35 > OK;
+Adapter type VMXNET 3; Connected ticked > OK. Check that Network adapter 1 still says VLAN 226.
+
+## Step 3 - PC: run the probe (moves only the new adapter; cleans up by itself)
+
+    ssh -t workato@172.26.37.20 "sudo bash /tmp/vlan35/_step33_vm_vlan35_probe.sh probe"
+
+Expect: a "lease:" line (VLAN 35 address/gateway), then per address "VLAN35 -> xxx   VLAN226 -> 000", then "namespace removed" and the
+default route still via ens192. VLAN35 302/200/401/403 = VLAN 35 reaches Redash; 000 = it does not. Paste the output to Claude.
+
+## Step 4 - vCenter: remove the second adapter
+
+Edit Settings > hover Network adapter 2 > click the X > OK. Network adapter 1 stays VLAN 226, Connected.
+
+
+# Release r42 to the VM (current main 71a6e58) - 3 steps, each ONLY after the owner's go (PC tab, PowerShell; 2026-12-07)
+
+Pentera VPN on. NEW PC PowerShell tab. `workato` password (and the sudo password where sudo appears), typed by you; never paste them to Claude.
+Archive: surface-onboarding-r42-71a6e58.tar.gz, SHA-256 23AE22C3A465606B0D7204133EEC70A3B71FBE3D432065EC14E0F9141CC5C785, 1,887,725 bytes, unpacked 7,581,327 (cap 8 MiB), LF only, checker passed. docs/ and diagrams/ are left out (documentation only; nothing reads them).
+
+## Step 1 - PC: upload the archive, its checksum and the two scripts (two password prompts)
+
+    ssh workato@172.26.37.20 'mkdir -p /tmp/r42-upload'
+    scp "C:/Users/Milton Stevenson/.surface-onboarding/releases/surface-onboarding-r42-71a6e58.tar.gz" "C:/Users/Milton Stevenson/.surface-onboarding/releases/surface-onboarding-r42-71a6e58.tar.gz.sha256" "C:/Users/Milton Stevenson/Documents/Surface/Workato/integration/deployment/vm_pilot/_step32a_vm_stage_r42.sh" "C:/Users/Milton Stevenson/Documents/Surface/Workato/integration/deployment/vm_pilot/_step32b_vm_activate_r42.sh" workato@172.26.37.20:/tmp/r42-upload/
+
+Expect four "100%" lines.
+
+## Step 2 - PC (runs on the VM): stage r42 and run its tests; NOTHING is activated
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r42-upload/_step32a_vm_stage_r42.sh"
+
+Expect: checksum OK, "no absolute or .. paths", CR check "none", the suite ending "OK (skipped=...)", both guards passing, and "app" still -> app-r39-staged-20261027. Paste the output to Claude before step 3.
+
+## Step 3 - PC (runs on the VM): activate r42 (restarts only the dashboard)
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r42-upload/_step32b_vm_activate_r42.sh"
+
+Expect: app -> app-r42-staged-20261207, dashboard active, GET / -> 200, POST / -> 403/405, direct dashboard -> 4xx. Then reload https://localhost:8443 in Chrome.
+Rollback (back to r39, any time):
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r42-upload/_step32b_vm_activate_r42.sh rollback"
+
+
+# Why does https://172.26.37.20:8443/ give 502 after sign-in? Read-only check (PC tab, PowerShell; 2026-12-07) - resolved itself (worked a few minutes later)
+
+Pentera VPN on. NEW PC PowerShell tab. `workato` password, then sudo password, typed by you. Changes nothing.
+Shows the last nginx errors, where each enabled site sends requests, whether the dashboard and nginx run, and what listens on 8000/8443.
+
+    ssh -t workato@172.26.37.20 'sudo tail -n 15 /var/log/nginx/error.log; echo ---; sudo grep -REn proxy_pass\|listen /etc/nginx/sites-enabled/; echo ---; systemctl is-active surface-onboarding-dashboard nginx; sudo ss -ltnp | grep -E :8000\|:8443'
+
+Paste the output lines to Claude.
+
+
+# Sign in to Salesforce on the VM so its data refreshes again (PC tab, PowerShell) - interim until the integration user exists
+
+Pentera VPN on. NEW PC PowerShell tab. `workato` password, then sudo password. The script prints a URL: open it in your own Chrome and do SSO + MFA there. The session lives in VM memory only (lost on a VM reboot or when Salesforce expires it).
+
+    ssh -t -L 1717:127.0.0.1:1717 workato@172.26.37.20 "sudo /usr/local/sbin/surface-sf-login"
+
+Expect status 0. Within 10 minutes the VM page banner should show today's data.
+
+
+# Reset your password for https://172.26.37.20:8443/ (PC tab, PowerShell; 2026-12-07) - DONE 2026-12-07
+
+Username = milton.stevenson@pentera.io. Pentera VPN on. NEW PC PowerShell tab. Changes only your line in the VM's nginx password file (/etc/nginx/surface-onboarding/htpasswd); Elad's entry and everything else stay. No reload needed.
+
+Step 1 - upload the helper script to the VM /tmp (asks the `workato` password):
+
+    scp "C:/Users/Milton Stevenson/Documents/Surface/Workato/integration/deployment/vm_pilot/_step16a_vm_lan_users.sh" workato@172.26.37.20:/tmp/
+
+Step 2 - set the new password (asks the `workato` password, then the sudo password, then the NEW dashboard password twice; 14+ characters; nothing is shown while typing):
+
+    ssh -t workato@172.26.37.20 'sudo sh /tmp/_step16a_vm_lan_users.sh add milton.stevenson@pentera.io'
+
+Expect: "stored a bcrypt hash for milton.stevenson@pentera.io" and "entries: 2". Never paste the password to Claude.
+Then open https://172.26.37.20:8443/ (accept the certificate warning) and sign in with milton.stevenson@pentera.io + the new password.
+
+
+# Fix the VM allow-list: drop the word "viewer" from Elad's line (PC tab, PowerShell; 2026-12-07) - DONE 2026-12-07 18:51 (backup users.txt.bak-20261207)
+
+Cause: the VM runs r39. Its users-file reader accepts only `email` or `email operator`; the Nov 19 line `elad.mendel@pentera.io viewer` makes the whole file invalid, so the VM dashboard admits nobody (fail closed). In r39 a line with no role IS viewer, so Elad stays read-only.
+Pentera VPN on. NEW PC PowerShell tab. Password prompts = the `workato` password, then the sudo password, typed by you. Makes a backup first, changes one line, prints the file. No restart needed (the dashboard re-reads the file on every request).
+
+    ssh -t workato@172.26.37.20 'sudo cp -p /etc/surface-onboarding/users.txt /etc/surface-onboarding/users.txt.bak-20261207 && sudo sed -i s/^elad.mendel@pentera.io[[:space:]][[:space:]]*viewer[[:space:]]*$/elad.mendel@pentera.io/ /etc/surface-onboarding/users.txt && sudo cat /etc/surface-onboarding/users.txt && sudo ls -l /etc/surface-onboarding/users.txt*'
+
+Expect two lines: `milton.stevenson@pentera.io` and `elad.mendel@pentera.io`, then the file and its .bak-20261207 copy (both root surface-onboarding, -rw-r-----). Then reload https://localhost:8443 in Chrome.
+Undo: ssh -t workato@172.26.37.20 'sudo cp -p /etc/surface-onboarding/users.txt.bak-20261207 /etc/surface-onboarding/users.txt'
+
+
+# Why does https://localhost:8443 say "not on the dashboard allow-list"? Read-only check (PC tab, PowerShell; 2026-12-07)
+
+Pentera VPN on. NEW PC PowerShell tab (not the tunnel window). Password prompts = the `workato` password, then the sudo password, typed by you. Changes nothing.
+Shows the VM allow-list (e-mails and roles only), which e-mail the tunnel site sends, which allow-list settings the dashboard service uses, and the files in /etc/surface-onboarding. No passwords or secrets are printed.
+
+    ssh -t workato@172.26.37.20 'sudo cat /etc/surface-onboarding/users.txt; echo ---; sudo grep -rn X-Forwarded-Email /etc/nginx/sites-enabled/; echo ---; systemctl cat surface-onboarding-dashboard | grep -E ALLOWED_USERS\|OPERATORS\|USERS_FILE; echo ---; sudo ls -l /etc/surface-onboarding/'
+
+Paste the output lines to Claude.
+
+
+# Can the VM reach builds.pentera.io? Read-only check (PC tab, PowerShell; 2026-11-24)
+
+Pentera VPN on. NEW PC PowerShell tab. One password prompt = the `workato` password, typed by you (no sudo). Changes nothing.
+Shows how the VM resolves builds.pentera.io and redash.pentera.io and whether HTTPS (443) answers within 8 seconds. Any HTTP code (even 403) means the network path is open; `000` means blocked.
+
+    ssh workato@172.26.37.20 'getent hosts builds.pentera.io redash.pentera.io; for h in builds.pentera.io redash.pentera.io; do echo -n $h:; curl -sS -o /dev/null --max-time 8 -w %{http_code}_%{remote_ip} https://$h/ 2>&1 | tail -1; echo; done'
+
+Paste the output lines to Claude.
+
+
 # VM access for Elad, step 1: read-only VM check (PC tab, PowerShell; 2026-11-19)
 
 Pentera VPN on. Open a NEW PC PowerShell tab. Password prompts = the `workato` password, then the sudo password, typed in your own window (never paste them to Claude).
