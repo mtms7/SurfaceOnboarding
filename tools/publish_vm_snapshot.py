@@ -137,15 +137,12 @@ def collect_dashboard_reads(extra_references: Iterable[str] = (), failed_countri
             inputs[reference] = dash._plain({"engine": found["engine"], "co_source": found["co_source"], "plan": found["plan"],
                                              "product": row.get("Onboarding_Product__c"),
                                              "type": row.get("Onboarding_Type__c")})
-            if found["engine"] == dash.CE_ENGINE:  # the sheet's country: one fixed read; a bad or missing value is left out
-                read_ok, raw_country = dash._try_sheet_country(reference)
-                country = vm_snapshot.country_of(raw_country) if read_ok else None
-                if country is not None:
-                    inputs[reference]["country"] = country
-                elif not read_ok and failed_countries is not None:
-                    failed_countries.add(reference)
+            engine = found["engine"]
         except Exception:  # noqa: BLE001 - a CO the check cannot read simply has no plan entry
             inputs_missing += 1
+            # The page still shows the CE-only sheet by the queue row's route, so its country is read all the same (2026-12-09,
+            # CO-0883: a ce_subscription_ambiguous plan read left the VM page on "Country unavailable" although Salesforce had it).
+            engine = dash.route_for(row)
             # The desktop still checks such a CO by identity (names and domains against the clone); publish exactly that so the
             # VM shows the same Clear / Other tenants only instead of "Not checked" (owner request 2026-10-27).
             read_identity = getattr(dash, "co_identity_for", None)
@@ -157,6 +154,14 @@ def collect_dashboard_reads(extra_references: Iterable[str] = (), failed_countri
                 inputs[reference] = dash._plain({"product": row.get("Onboarding_Product__c"), "type": row.get("Onboarding_Type__c"),
                                                  "identity": {"names": list(identity.get("names") or ()),
                                                               "domains": list(identity.get("domains") or ())}})
+        if engine == dash.CE_ENGINE:  # the sheet's country: one fixed read, independent of the plan; a bad or missing value is left out
+            read_ok, raw_country = dash._try_sheet_country(reference)
+            country = vm_snapshot.country_of(raw_country) if read_ok else None
+            if country is not None:  # a CO without plan or identity gets an entry with its country only (the VM check refuses it)
+                inputs.setdefault(reference, dash._plain({"product": row.get("Onboarding_Product__c"),
+                                                          "type": row.get("Onboarding_Type__c")}))["country"] = country
+            elif not read_ok and failed_countries is not None:
+                failed_countries.add(reference)
     # Surface Tenant Region per published CO (owner go 2026-11-05): the VM applies the desktop's region rule. One batched
     # read; on failure no region is published and the VM treats the region as unknown (never Clear).
     regions_read = 0

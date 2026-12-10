@@ -225,7 +225,10 @@ def refresh(config_path: str, key_file: str, state_dir: str, *, opener: Any | No
             continue
         fresh = merged_inputs.get(reference)
         country = vm_snapshot.country_of(item.get("country")) if isinstance(item, dict) else None
-        if isinstance(fresh, dict) and "country" not in fresh and country is not None and fresh.get("engine") == dashboard.CE_ENGINE:
+        ce_only = isinstance(fresh, dict) and (  # an entry without a plan (identity only) is CE-only by its product and type
+            fresh.get("engine") == dashboard.CE_ENGINE or "engine" not in fresh and dashboard.route_for(
+                {"Onboarding_Product__c": fresh.get("product"), "Onboarding_Type__c": fresh.get("type")}) == dashboard.CE_ENGINE)
+        if ce_only and "country" not in fresh and country is not None:
             merged_inputs[reference] = {**fresh, "country": country}
     reads[vm_snapshot.PRODUCTION_INPUTS_FILE] = json.dumps({"inputs": merged_inputs}, sort_keys=True).encode("utf-8")
     counts["production_inputs"] = len(merged_inputs)

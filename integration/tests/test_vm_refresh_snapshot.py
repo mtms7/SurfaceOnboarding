@@ -247,7 +247,7 @@ class ProductionInputsTests(RefreshCase):
                     "plan": {"license_end": date(2027, 1, 2), "alternate_domains": ()}}
 
         second = {**row, "Name": "CO-0002"}
-        with patch.object(dashboard, "queue_source_rows", return_value=[row, second]),                 patch.object(dashboard, "detail_row", return_value={"Name": "x"}),                 patch.object(dashboard, "dev_onboarded_refs", return_value=[]),                 patch.object(dashboard, "co_identity_for", return_value=None), patch.object(dashboard, "production_review_inputs", side_effect=inputs):
+        with patch.object(dashboard, "queue_source_rows", return_value=[row, second]),                 patch.object(dashboard, "detail_row", return_value={"Name": "x"}),                 patch.object(dashboard, "dev_onboarded_refs", return_value=[]),                 patch.object(dashboard, "co_identity_for", return_value=None), patch.object(dashboard, "production_review_inputs", side_effect=inputs),                 patch.object(dashboard, "_try_sheet_country", return_value=(False, None)):
             files, counts = publisher.collect_dashboard_reads()
         stored = json.loads(files[vs.PRODUCTION_INPUTS_FILE])["inputs"]
         self.assertEqual(sorted(stored), ["CO-0001"])                          # the unreadable CO has no entry
@@ -261,7 +261,7 @@ class ProductionInputsTests(RefreshCase):
         row = {field: None for field in dashboard.QUEUE_FIELDS}
         row.update(Name="CO-0002", Onboarding_Product__c="Credential Exposure", Onboarding_Type__c="New Product Onboarding")
         identity = {"names": ("Shannon Engine Support (SES)",), "domains": ("ses.aero",), "uuid": "a" * 32}
-        with patch.object(dashboard, "queue_source_rows", return_value=[row]),                 patch.object(dashboard, "detail_row", return_value={"Name": "x"}),                 patch.object(dashboard, "dev_onboarded_refs", return_value=[]),                 patch.object(dashboard, "co_identity_for", return_value=identity),                 patch.object(dashboard, "production_review_inputs", side_effect=RuntimeError("ce_subscription_unavailable")):
+        with patch.object(dashboard, "queue_source_rows", return_value=[row]),                 patch.object(dashboard, "detail_row", return_value={"Name": "x"}),                 patch.object(dashboard, "dev_onboarded_refs", return_value=[]),                 patch.object(dashboard, "co_identity_for", return_value=identity),                 patch.object(dashboard, "production_review_inputs", side_effect=RuntimeError("ce_subscription_unavailable")),                 patch.object(dashboard, "_try_sheet_country", return_value=(True, None)):
             files, counts = publisher.collect_dashboard_reads()
         stored = json.loads(files[vs.PRODUCTION_INPUTS_FILE])["inputs"]["CO-0002"]
         self.assertEqual(stored["identity"], {"names": ["Shannon Engine Support (SES)"], "domains": ["ses.aero"]})
@@ -273,7 +273,7 @@ class ProductionInputsTests(RefreshCase):
     def test_an_unreadable_identity_leaves_no_entry(self):
         row = {field: None for field in dashboard.QUEUE_FIELDS}
         row.update(Name="CO-0002", Onboarding_Product__c="Credential Exposure", Onboarding_Type__c="New Product Onboarding")
-        with patch.object(dashboard, "queue_source_rows", return_value=[row]),                 patch.object(dashboard, "detail_row", return_value={"Name": "x"}),                 patch.object(dashboard, "dev_onboarded_refs", return_value=[]),                 patch.object(dashboard, "co_identity_for", side_effect=RuntimeError("boom")),                 patch.object(dashboard, "production_review_inputs", side_effect=RuntimeError("x")):
+        with patch.object(dashboard, "queue_source_rows", return_value=[row]),                 patch.object(dashboard, "detail_row", return_value={"Name": "x"}),                 patch.object(dashboard, "dev_onboarded_refs", return_value=[]),                 patch.object(dashboard, "co_identity_for", side_effect=RuntimeError("boom")),                 patch.object(dashboard, "production_review_inputs", side_effect=RuntimeError("x")),                 patch.object(dashboard, "_try_sheet_country", return_value=(True, None)):
             files, _counts = publisher.collect_dashboard_reads()
         self.assertEqual(json.loads(files[vs.PRODUCTION_INPUTS_FILE]), {"inputs": {}})
 
@@ -327,6 +327,67 @@ class ProductionInputsTests(RefreshCase):
         with self.environment(), self.reads_with_inputs({"CO-0001": ce}, failed={"CO-0001"}):
             refresher.refresh(str(self.config), str(self.key), self.state, now=SECOND)
         self.assertNotIn("country", self.published_inputs()["CO-0001"])
+
+    # 2026-12-09, CO-0883: the plan read failed (ce_subscription_ambiguous), so the country was never read and the VM page said
+    # "Country unavailable" although Salesforce had Italy. The country is now read by the queue row's route, plan or not.
+    def collect_without_plan(self, rows, countries, identity=None):
+        with patch.object(dashboard, "queue_source_rows", return_value=rows),                 patch.object(dashboard, "detail_row", return_value={"Name": "x"}),                 patch.object(dashboard, "dev_onboarded_refs", return_value=[]),                 patch.object(dashboard, "co_identity_for", return_value=identity),                 patch.object(dashboard, "co_regions", return_value={}),                 patch.object(dashboard, "production_review_inputs", side_effect=RuntimeError("ce_subscription_ambiguous")),                 patch.object(dashboard, "_try_sheet_country", side_effect=lambda ref: countries[ref]) as read:
+            failed: set[str] = set()
+            files, counts = publisher.collect_dashboard_reads(failed_countries=failed)
+        return json.loads(files[vs.PRODUCTION_INPUTS_FILE])["inputs"], counts, failed, read
+
+    def queue_row(self, name, product="Credential Exposure", kind="New Product Onboarding"):
+        row = {field: None for field in dashboard.QUEUE_FIELDS}
+        row.update(Name=name, Onboarding_Product__c=product, Onboarding_Type__c=kind)
+        return row
+
+    def test_a_ce_only_co_without_a_plan_still_gets_its_country_beside_its_identity(self):
+        identity = {"names": ("Banca Example",), "domains": ("bank.example",), "uuid": None}
+        stored, counts, failed, _read = self.collect_without_plan([self.queue_row("CO-0001")], {"CO-0001": (True, "Italy")},
+                                                                  identity)
+        self.assertEqual(stored["CO-0001"]["country"], "Italy")
+        self.assertEqual(stored["CO-0001"]["identity"], {"names": ["Banca Example"], "domains": ["bank.example"]})
+        self.assertNotIn("engine", stored["CO-0001"])     # still no plan: the VM check stays "by identity", never invented
+        self.assertEqual((failed, counts["production_inputs_unavailable"]), (set(), 1))
+
+    def test_a_ce_only_co_without_plan_or_identity_gets_a_country_only_entry(self):
+        stored, _counts, _failed, _read = self.collect_without_plan([self.queue_row("CO-0001")], {"CO-0001": (True, "Italy")})
+        self.assertEqual(stored["CO-0001"], {"product": "Credential Exposure", "type": "New Product Onboarding", "country": "Italy"})
+
+    def test_a_country_only_entry_is_refused_by_the_vm_check_and_identity(self):
+        import tools.attended_ce_only_playwright as runner
+        from integration.onboarding import state_paths
+
+        entry = {"product": "Credential Exposure", "type": "New Product Onboarding", "country": "Italy"}
+        with patch.object(vs, "load_current_json", return_value={"inputs": {"CO-0001": entry}}), \
+                patch.object(state_paths, "state_dir", return_value=self.state):
+            with self.assertRaises(RuntimeError):
+                runner._snapshot_production_expectation("CO-0001", "Credential Exposure", "New Product Onboarding")
+            self.assertIsNone(runner._snapshot_identity("CO-0001", "Credential Exposure", "New Product Onboarding", None))
+
+    def test_without_a_plan_an_empty_malformed_or_failed_country_stays_unavailable(self):
+        rows = [self.queue_row("CO-0001"), self.queue_row("CO-0002"), self.queue_row("CO-0003")]
+        stored, _counts, failed, _read = self.collect_without_plan(
+            rows, {"CO-0001": (True, None), "CO-0002": (True, "<b>Italy</b>"), "CO-0003": (False, None)})
+        self.assertEqual(stored, {})                       # nothing to publish: no plan, no identity, no valid country
+        self.assertEqual(failed, {"CO-0003"})              # only the failed read keeps a previous country
+
+    def test_without_a_plan_other_routes_get_no_country_read(self):
+        rows = [self.queue_row("CO-0001", "Surface", "Renewal"), self.queue_row("CO-0002", "Unknown", "New Product Onboarding")]
+        stored, _counts, failed, read = self.collect_without_plan(rows, {})
+        read.assert_not_called()
+        self.assertEqual((stored, failed), ({}, set()))
+
+    def test_a_failed_country_read_keeps_the_previous_country_of_an_entry_without_a_plan(self):
+        plain = {"product": "Credential Exposure", "type": "New Product Onboarding",
+                 "identity": {"names": ["A"], "domains": ["a.example"]}}
+        other = {**plain, "product": "Surface"}
+        self.publish_previous({"CO-0001": {**plain, "country": "Italy"}, "CO-0002": {**other, "country": "Peru"}})
+        with self.environment(), self.reads_with_inputs({"CO-0001": plain, "CO-0002": other}, failed={"CO-0001", "CO-0002"}):
+            refresher.refresh(str(self.config), str(self.key), self.state, now=SECOND)
+        inputs = self.published_inputs()
+        self.assertEqual(inputs["CO-0001"]["country"], "Italy")   # CE-only by product and type: carried forward
+        self.assertNotIn("country", inputs["CO-0002"])            # not CE-only: never carried
 
     def test_the_file_is_never_carried_as_is_from_the_previous_snapshot(self):
         self.assertIn(vs.PRODUCTION_INPUTS_FILE, refresher.CARRY_EXCLUDED)

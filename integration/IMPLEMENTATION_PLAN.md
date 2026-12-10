@@ -3066,3 +3066,18 @@ Then, one go each: Onboarding Completed for CO-0831/0806/0813/0816/0825/0801 (go
   - The newest EU snapshot's `data_latest_modified` is ~12:00 UTC.
   - After the one US collect, the newest US snapshot's `data_latest_modified` is ~10:00 UTC.
   - Then append the result here.
+
+### Handoff 2026-12-09 late: CO-0883 "Country unavailable" on the VM (committed, not pushed)
+
+- **Symptom:** the VM page (`https://localhost:8443/co/CO-0883?env=prod`, SSH tunnel) showed "Blocked: Country unavailable", but the Salesforce Account (Banca Mediolanum) has HQ Address Italy.
+- **Evidence (read-only, owner go, from the PC through the dashboard's own sf path; only country fields printed):**
+  - `Customer_Onboarding__c.Account_Country__c` = "Italy"; the field is a formula `Account__r.BillingCountry`. "HQ Address" is the Billing address. CO-0883 created 2026-12-09 15:56 UTC; Credential Exposure / New Product Onboarding (route `case_2_new_ce_only`).
+  - The VM's per-CO step on the PC: `production_review_inputs` **fails `ce_subscription_ambiguous`**; `_try_sheet_country` alone = `(True, "Italy")`.
+- **Root cause:** `tools/publish_vm_snapshot.py` `collect_dashboard_reads` (also run by the VM refresher) read the country only inside the `try`, after the plan read succeeded. When the plan read fails, the entry gets identity only and no country, so every CE-only CO with a failing plan read showed "Country unavailable" on the VM. The desktop page reads the country live and is not affected.
+- **Fix (owner go "Go, apply the fix"):**
+  - Publisher: the country is read when the plan engine is CE-only, or, if the plan read failed, when the queue row's route is CE-only. If the CO has no identity entry, a country-only entry `{product, type, country}` is published. The VM check (`_snapshot_production_expectation`) and identity reader refuse that shape, so the CO stays "not checked".
+  - `tools/vm_refresh_snapshot.py`: a failed country read also keeps the previous country for an entry without a plan, if its product/type route to CE-only.
+  - Unchanged and fail-closed: empty, malformed or failed reads mean no country; no read for other routes; `ce_subscription_ambiguous` stays a gate. On the desktop the create still refuses it; on the VM the CO is matched by identity only.
+- **Tests:** 6 new in `integration/tests/test_vm_refresh_snapshot.py` (ProductionInputsTests); 3 existing tests there now stub `_try_sheet_country` (no live read). Full suite, sf hidden, Python312: **Ran 4292, OK (skipped=18)**.
+- **To clear CO-0883 on the VM:** build and stage a new release (r43) with this fix, activate it (each with the owner's go). The VM's next refresh then publishes Italy; it needs a live VM Salesforce session, otherwise run `surface-sf-login` first. Until then: take the country from the Account (Italy).
+- **Open:** why CO-0883's CE subscription is ambiguous (likely the base CE term plus the CE additional-domain quote of 2026-12-03); an owner topic, not relaxed. Owner pushes.
