@@ -8412,7 +8412,8 @@ def _identity_for(reference: str) -> dict[str, Any] | None:
         return None
     try:
         rows = _sf_records("SELECT Name, Account_Name__c, Main_Domain__c, Alternate_Domains__c, Email_Domains__c, Account_UUID__c, "
-                           "Surface_Tenant_Region__c FROM Customer_Onboarding__c WHERE Name = '" + reference + "' LIMIT 2")
+                           "Surface_Tenant_Region__c, Onboarding_Product__c, Onboarding_Type__c FROM Customer_Onboarding__c "
+                           "WHERE Name = '" + reference + "' LIMIT 2")
     except Exception:  # noqa: BLE001 - fail closed: the CO is then "not checked", never clear
         return None
     if len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("Name") != reference:
@@ -8423,9 +8424,28 @@ def _identity_for(reference: str) -> dict[str, Any] | None:
                                   for d in _domain_tokens(row.get(field))))
     uuid = row.get("Account_UUID__c")
     region = row.get("Surface_Tenant_Region__c")  # owner 2026-11-04: blank means EU; the clone covers EU only
-    return {"names": (" ".join(name.split()),) if isinstance(name, str) and name.strip() else (), "domains": domains,
+    names = (" ".join(name.split()),) if isinstance(name, str) and name.strip() else ()
+    names = tuple(dict.fromkeys(names + _route_tenant_names(name, row.get("Onboarding_Product__c"), row.get("Onboarding_Type__c"))))
+    return {"names": names, "domains": domains,
             "uuid": uuid.strip() if isinstance(uuid, str) and uuid.strip() else None,
             "region": region if isinstance(region, str) else None}
+
+
+def _route_tenant_names(account_name: Any, product: Any, onboarding_type: Any) -> tuple[str, ...]:
+    """The tenant name the CO's own new route creates, so the identity check looks for that tenant too (owner report
+    2026-12-10, CO-0883: its plan read failed, the identity check compared only the account name "Banca Mediolanum" and
+    missed the live tenant "Banca Mediolanum - CE Only"). CE-only: "<name> - CE Only"; Surface and Surface + CE: the name
+    without trailing periods; the same rules as the create. Renewals and unknown routes add nothing. It can only add a match,
+    never remove one."""
+    pair = (product, onboarding_type)
+    try:
+        if pair == (CE_ROUTE_PRODUCT, CE_ROUTE_TYPE):
+            return (ce_only_names(account_name).tenant_name,)
+        if pair in ((SURFACE_ROUTE_PRODUCT, SURFACE_ROUTE_TYPE), (CASE3_ROUTE_PRODUCT, CASE3_ROUTE_TYPE)):
+            return (surface_names(account_name).tenant_name,)
+    except (TypeError, ValueError, AttributeError):  # no usable account name: the account name alone (or nothing) is checked
+        return ()
+    return ()
 
 
 def _apply_verified_tenant(result: dict[str, Any], reference: str, uuid_value: Any, parent: Path | None = None) -> dict[str, Any]:
