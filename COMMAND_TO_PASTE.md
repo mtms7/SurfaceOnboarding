@@ -1,3 +1,31 @@
+# Release r44 to the VM (main bb93108: CE term of a co-termed upsell deal) - 3 steps, each ONLY after the owner's go (PC tab, PowerShell; 2026-12-10)
+
+Pentera VPN on. NEW PC PowerShell tab. `workato` password (and the sudo password where sudo appears), typed by you; never paste them to Claude.
+Archive: surface-onboarding-r44-bb93108.tar.gz, SHA-256 86A7A2B740BC1E56409E833005FE15491481DA87A3C1F8B21D6B646177436F92, 1,915,214 bytes, 482 members, unpacked 7,685,544 (cap 8 MiB), LF only, checker passed. docs/ and diagrams/ are left out.
+
+## Step 1 - PC: upload the archive, its checksum and the two scripts (two password prompts)
+
+    ssh workato@172.26.37.20 'mkdir -p /tmp/r44-upload'
+    scp "C:/Users/Milton Stevenson/.surface-onboarding/releases/surface-onboarding-r44-bb93108.tar.gz" "C:/Users/Milton Stevenson/.surface-onboarding/releases/surface-onboarding-r44-bb93108.tar.gz.sha256" "C:/Users/Milton Stevenson/Documents/Surface/Workato/integration/deployment/vm_pilot/_step35a_vm_stage_r44.sh" "C:/Users/Milton Stevenson/Documents/Surface/Workato/integration/deployment/vm_pilot/_step35b_vm_activate_r44.sh" workato@172.26.37.20:/tmp/r44-upload/
+
+Expect four "100%" lines.
+
+## Step 2 - PC (runs on the VM): stage r44 and run its tests; NOTHING is activated
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r44-upload/_step35a_vm_stage_r44.sh"
+
+Expect: checksum OK, "no absolute or .. paths", CR check "none", the suite ending "OK (skipped=...)", both guards passing, and "app" still -> app-r43-staged-20261209. Paste the output to Claude before step 3.
+
+## Step 3 - PC (runs on the VM): activate r44 (restarts only the dashboard)
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r44-upload/_step35b_vm_activate_r44.sh"
+
+Expect: app -> app-r44-staged-20261210, dashboard active, GET / -> 200, POST / -> 403/405, direct dashboard -> 4xx.
+Rollback (back to r43, any time):
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r44-upload/_step35b_vm_activate_r44.sh rollback"
+
+
 # Release r43 to the VM (main cace728: CE-only country fix + twice-a-day clone) - 3 steps, each ONLY after the owner's go (PC tab, PowerShell; 2026-12-09)
 
 Pentera VPN on. NEW PC PowerShell tab. `workato` password (and the sudo password where sudo appears), typed by you; never paste them to Claude.
