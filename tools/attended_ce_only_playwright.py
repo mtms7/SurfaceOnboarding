@@ -509,6 +509,63 @@ def select_ce_subscription(rows: list[Any], *, prefer_latest: bool = False, acti
     return matches[0]
 
 
+_OPPORTUNITY_ID = re.compile(r"[A-Za-z0-9]{15,18}")
+
+
+def select_upsell_ce_subscription(rows: list[Any], comment_range: tuple[date, date] | None, *,
+                                  active_only: bool = False) -> tuple[date, date]:
+    """The CE term of a co-termed mid-term upsell, failing closed (owner rule 2026-12-09, CO-0883).
+
+    Only used after ``select_ce_subscription`` found Core Plus baseline rows that disagree. Guru "Dealhub How-to: Existing
+    Business", Use Case #2: a mid-term upsell (an add-on for Credential Exposure, Surface or Core) is a new deal co-termed
+    with the Core end date that lists the FINAL quantities, so it replaces the earlier deal. The rows are grouped by deal
+    (``DealHub_Opportunity__c``) and the term is the upsell deal's when:
+
+    * there are at least two deals, each with exactly one Core Plus term, and every row has a valid deal id and dates;
+    * all deals end on the same day (co-termed);
+    * exactly one deal starts last (the upsell);
+    * its term equals the Onboarding Comments range the approval was based on (``comment_range``).
+
+    Anything else stays ``ce_subscription_ambiguous``. Row filtering matches ``select_ce_subscription``.
+    """
+    if comment_range is None:
+        raise RuntimeError("ce_subscription_ambiguous")
+    deals: dict[str, set[tuple[date, date]]] = {}
+    for row in rows:
+        if not isinstance(row, dict) or not is_core_plus_baseline_row(row.get("Product_Full_Name__c")):
+            continue
+        if "DealHub_Status__c" in row and _row_status(row) in _INACTIVE_STATUSES:
+            continue
+        if active_only and "DealHub_Status__c" in row and _row_status(row) != "active":
+            continue
+        start = _parse_subscription_date(row.get("DealHub_Subscription_Start_Date__c"))
+        end = _parse_subscription_date(row.get("DealHub_Subscription_End_Date__c"))
+        deal = row.get("DealHub_Opportunity__c")
+        if start is None or end is None or end <= start or not isinstance(deal, str) or not _OPPORTUNITY_ID.fullmatch(deal):
+            raise RuntimeError("ce_subscription_ambiguous")
+        deals.setdefault(deal, set()).add((start, end))
+    if len(deals) < 2 or any(len(terms) != 1 for terms in deals.values()):
+        raise RuntimeError("ce_subscription_ambiguous")
+    terms = [next(iter(terms)) for terms in deals.values()]
+    if len({end for _start, end in terms}) != 1:
+        raise RuntimeError("ce_subscription_ambiguous")  # not co-termed: a real conflict
+    latest = max(start for start, _end in terms)
+    upsell = [term for term in terms if term[0] == latest]
+    if len(upsell) != 1 or upsell[0] != comment_range:
+        raise RuntimeError("ce_subscription_ambiguous")
+    return upsell[0]
+
+
+def _comment_range(comments: Any) -> tuple[date, date] | None:
+    """The single Onboarding Comments date range (phase1 extractor), or None when missing, several or invalid."""
+    from phase1_validator.onboarding_comment_dates import extract_dealhub_dates
+
+    found = extract_dealhub_dates(comments)
+    if found.get("result") != "dealhub_dates_extracted":
+        return None
+    return date.fromisoformat(str(found["dealhub_start_date"])), date.fromisoformat(str(found["dealhub_end_date"]))
+
+
 def _add_one_year(value: date) -> date:
     try:
         return value.replace(year=value.year + 1)
@@ -609,7 +666,7 @@ def ce_fill_source(reference: str, early_activation: bool = False) -> CeFillSour
         rows = _sf_records(
             "SELECT Name, LastModifiedDate, Account__c, Account_Name__c, "
             "Email_Domains__c, Account_Country__c, Onboarding_Product__c, Onboarding_Type__c, Account_UUID__c, "
-            "Surface_Tenant_Region__c "
+            "Surface_Tenant_Region__c, Onboarding_Comments__c "
             "FROM Customer_Onboarding__c WHERE Name = '" + reference + "' LIMIT 2")
         if len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("Name") != reference:
             raise ValueError()
@@ -639,10 +696,16 @@ def ce_fill_source(reference: str, early_activation: bool = False) -> CeFillSour
         names = ce_only_names(account_name)
         subscription_rows = _sf_records(
             "SELECT Product_Full_Name__c, DealHub_Status__c, DealHub_Subscription_Start_Date__c, "
-            "DealHub_Subscription_End_Date__c FROM DealHub_Subscription__c "
+            "DealHub_Subscription_End_Date__c, DealHub_Opportunity__c FROM DealHub_Subscription__c "
             "WHERE DealHub_Account__c = '" + account_id + "' LIMIT 100")
-        subscription_start, subscription_end = select_ce_subscription(
-            subscription_rows, active_only=True, pending_if_no_active=early_activation is True)
+        try:
+            subscription_start, subscription_end = select_ce_subscription(
+                subscription_rows, active_only=True, pending_if_no_active=early_activation is True)
+        except RuntimeError as error:  # a co-termed mid-term upsell (owner rule 2026-12-09, CO-0883), else still ambiguous
+            if str(error) != "ce_subscription_ambiguous":
+                raise
+            subscription_start, subscription_end = select_upsell_ce_subscription(
+                subscription_rows, _comment_range(row.get("Onboarding_Comments__c")), active_only=True)
         return CeFillSource(
             reference, revision, account_id, " ".join(account_name.split()),
             email_domain, " ".join(country.split()),
@@ -1169,7 +1232,7 @@ def _surface_source_from_row(reference: str, row: dict[str, Any],
     resolved = tenant_name_decision.resolve(TENANT_NAMES_PATH, reference, names.tenant_name)
     subscription_rows = _sf_records(
         "SELECT Product_Full_Name__c, DealHub_Status__c, DealHub_Subscription_Start_Date__c, "
-        "DealHub_Subscription_End_Date__c FROM DealHub_Subscription__c "
+        "DealHub_Subscription_End_Date__c, DealHub_Opportunity__c FROM DealHub_Subscription__c "
         "WHERE DealHub_Account__c = '" + account_id + "' LIMIT 100")
     entitlement = select_surface_entitlement(subscription_rows, run_day,
                                              approved=row.get("Onboarding_Approval_Status__c") == APPROVED_STATUS)
@@ -1246,7 +1309,7 @@ def read_case3_fill_source(reference: str, run_day: date | None = None) -> Case3
             "SELECT Name, LastModifiedDate, Account__c, Account_Name__c, Account_Country__c, "
             "Main_Domain__c, Alternate_Domains__c, Email_Domains__c, Onboarding_Product__c, Onboarding_Type__c, "
             "Surface_Account_ID__c, Account_UUID__c, Onboarding_Approval_Status__c, Surface_Tenant_Region__c, "
-            "Account__r.Delivery_Engineer__r.Name "
+            "Account__r.Delivery_Engineer__r.Name, Onboarding_Comments__c "
             "FROM Customer_Onboarding__c WHERE Name = '" + reference + "' LIMIT 2")
         if len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("Name") != reference:
             raise ValueError()
@@ -1261,7 +1324,13 @@ def read_case3_fill_source(reference: str, run_day: date | None = None) -> Case3
         if not surface.entitlement.core_plus_present:
             raise SurfaceSourceError("case3_core_plus_missing")
         try:
-            ce_start, ce_end = select_ce_subscription(subscription_rows)
+            try:
+                ce_start, ce_end = select_ce_subscription(subscription_rows)
+            except RuntimeError as error:  # a co-termed mid-term upsell (owner rule 2026-12-09), else still ambiguous
+                if isinstance(error, SurfaceSourceError) or str(error) != "ce_subscription_ambiguous":
+                    raise
+                ce_start, ce_end = select_upsell_ce_subscription(subscription_rows,
+                                                                 _comment_range(row.get("Onboarding_Comments__c")))
         except SurfaceSourceError:
             raise
         except RuntimeError as error:
