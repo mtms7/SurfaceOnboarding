@@ -1,3 +1,31 @@
+# Release r43 to the VM (main cace728: CE-only country fix + twice-a-day clone) - 3 steps, each ONLY after the owner's go (PC tab, PowerShell; 2026-12-09)
+
+Pentera VPN on. NEW PC PowerShell tab. `workato` password (and the sudo password where sudo appears), typed by you; never paste them to Claude.
+Archive: surface-onboarding-r43-cace728.tar.gz, SHA-256 8FD6D43EB1AFCB640A3DC70563A63CAF7D91F1625A572645158A793D235B3306, 1,908,687 bytes, 479 members, unpacked 7,655,141 (cap 8 MiB), LF only, checker passed. docs/ and diagrams/ are left out (documentation only; nothing reads them).
+
+## Step 1 - PC: upload the archive, its checksum and the two scripts (two password prompts)
+
+    ssh workato@172.26.37.20 'mkdir -p /tmp/r43-upload'
+    scp "C:/Users/Milton Stevenson/.surface-onboarding/releases/surface-onboarding-r43-cace728.tar.gz" "C:/Users/Milton Stevenson/.surface-onboarding/releases/surface-onboarding-r43-cace728.tar.gz.sha256" "C:/Users/Milton Stevenson/Documents/Surface/Workato/integration/deployment/vm_pilot/_step34a_vm_stage_r43.sh" "C:/Users/Milton Stevenson/Documents/Surface/Workato/integration/deployment/vm_pilot/_step34b_vm_activate_r43.sh" workato@172.26.37.20:/tmp/r43-upload/
+
+Expect four "100%" lines.
+
+## Step 2 - PC (runs on the VM): stage r43 and run its tests; NOTHING is activated
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r43-upload/_step34a_vm_stage_r43.sh"
+
+Expect: checksum OK, "no absolute or .. paths", CR check "none", the suite ending "OK (skipped=...)", both guards passing, and "app" still -> app-r42-staged-20261207. Paste the output to Claude before step 3.
+
+## Step 3 - PC (runs on the VM): activate r43 (restarts only the dashboard)
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r43-upload/_step34b_vm_activate_r43.sh"
+
+Expect: app -> app-r43-staged-20261209, dashboard active, GET / -> 200, POST / -> 403/405, direct dashboard -> 4xx. CO-0883's country shows after the VM's NEXT refresh (needs the VM Salesforce session; else `surface-sf-login`).
+Rollback (back to r42, any time):
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r43-upload/_step34b_vm_activate_r43.sh rollback"
+
+
 # Test VLAN 35 -> Redash from the VM WITHOUT moving its working network (2026-12-09) - each step ONLY after the owner's go
 
 Idea: keep Network adapter 1 on VLAN 226 (SSH, LAN page, PC push keep working). Add a temporary SECOND adapter on VLAN 35; the script puts only
