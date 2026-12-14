@@ -159,7 +159,7 @@ GATE_TEXT = {
     "ce_subscription_ambiguous": "The Pentera Core Plus subscription rows disagree. Nothing was opened or created; check DealHub.",
     "timing_window_not_met": ("The licence starts more than 2 days from now. Nothing was opened or created. For a CSM "
                               "early-activation request, tick the early activation box and start again."),
-    "early_activation_not_allowed": "Early activation is only for CE-only New onboardings.",
+    "early_activation_not_allowed": "Early activation is only for CE-only and Surface & Credential Exposure (Case 3) New onboardings.",
     "approval_not_issued": "The approval could not be recorded. Nothing was started.",
 }
 
@@ -568,6 +568,15 @@ def _status_html(code: str, route: object = None) -> str:
 EARLY_ACTIVATION_TEXT = ("Early activation (CSM exception): activate now, before the licence start. Use only when the CSM asked "
                          "for it in writing. The licence starts today and ends on the Pentera Core Plus end date; when no Active "
                          "Core Plus term exists yet, the one Pending (renewal) term is used.")
+# Owner decision 2026-12-14 (CO-0895): Case 3 may be activated early too. It only opens the timing gate: the licence starts on
+# the run day as every Case 3 create does, and the Active Surface and Core Plus terms are still required (no Pending term).
+CASE3_EARLY_ACTIVATION_TEXT = ("Early activation (CSM exception): activate now, before the licence start. Use only when the CSM "
+                               "asked for it in writing. The licence starts today and ends on the subscription end date; the "
+                               "Active Surface and Pentera Core Plus terms are still required.")
+
+
+def _early_text(route: Any) -> str:
+    return CASE3_EARLY_ACTIVATION_TEXT if route == production_approval.CASE3_ROUTE else EARLY_ACTIVATION_TEXT
 
 
 RENEWAL_FORM_TEXT = ("The CO is Approved in Salesforce. One click finds the ONE existing tenant (name and primary domain) in "
@@ -576,17 +585,18 @@ RENEWAL_FORM_TEXT = ("The CO is Approved in Salesforce. One click finds the ONE 
                      "and moves the stage to User Created. There is no retry.")
 
 
-def _onboard_form(reference: str, token: str, issue_approval: bool, early: str = "", renewal: bool = False) -> str:
-    """The ONE button of a production CO page: no typed reference (owner decision 2026-10-23). ``early`` (CE-only):
-    ``"offer"`` adds the optional early-activation box (owner decision 2026-10-29, CO-0801), ``"recorded"`` says the
-    approval already carries it; "" shows neither."""
+def _onboard_form(reference: str, token: str, issue_approval: bool, early: str = "", renewal: bool = False,
+                  route: Any = None) -> str:
+    """The ONE button of a production CO page: no typed reference (owner decision 2026-10-23). ``early`` (CE-only, and Case 3
+    since 2026-12-14): ``"offer"`` adds the optional early-activation box (owner decision 2026-10-29, CO-0801), ``"recorded"``
+    says the approval already carries it; "" shows neither. ``route`` picks the box text."""
     early_html = ""
     if early == "offer":
         early_html = ("<p class='note'><label><input type='checkbox' name='early_activation' value='1'> "
-                      + escape(EARLY_ACTIVATION_TEXT) + "</label></p>")
+                      + escape(_early_text(route)) + "</label></p>")
     elif early == "recorded":
         early_html = ("<p class='note'>" + _chip("chip-warn", "Early activation recorded") + " "
-                      + escape(EARLY_ACTIVATION_TEXT) + "</p>")
+                      + escape(_early_text(route)) + "</p>")
     text = RENEWAL_FORM_TEXT if renewal else (
         "The CO is Approved in Salesforce. One click checks everything, creates ONE tenant in BackOffice "
         "production (SSO and MFA in the app.pentera.io window), reads it back and records it in Salesforce. There is no retry.")
@@ -600,9 +610,9 @@ def _onboard_form(reference: str, token: str, issue_approval: bool, early: str =
 
 
 def _early_state(route: Any, approval: Mapping[str, Any] | None, offer: bool = True) -> str:
-    """``_onboard_form``'s ``early`` value: CE-only offers the box (only while its timing window is not open, ``offer``), or
-    shows it as recorded on the approval."""
-    if route != production_approval.ALLOWED_ROUTE:
+    """``_onboard_form``'s ``early`` value: CE-only and Case 3 offer the box (only while the timing window is not open,
+    ``offer``), or show it as recorded on the approval. Every other route (the Surface renewal) shows neither."""
+    if route not in production_approval.EARLY_ACTIVATION_ROUTES:
         return ""
     if isinstance(approval, Mapping) and approval.get("early_activation") is True:
         return "recorded"
@@ -649,14 +659,16 @@ def create_card_html(inputs: Inputs, uuid_write_state: str | None = None) -> str
         return ("<section class='card' aria-labelledby='co-create-title'><div class='card-head'>"
                 "<h2 id='co-create-title' class='pill'>Create in production</h2>" + _chip("chip-warn", "Production")
                 + "</div>" + route_note + _onboard_form(reference, token, False,
-                                                               _early_state(ctx.get("route"), approval, inputs.early_offer))
+                                                               _early_state(ctx.get("route"), approval, inputs.early_offer),
+                                                               route=ctx.get("route"))
                 + "</section>")
     if reason == "approval_missing" and isinstance(inputs.row, Mapping) and inputs.row.get("Onboarding_Approval_Status__c") == "Approved":
         revision = str(inputs.row.get("LastModifiedDate") or "")
         token = TOKENS.issue("create", reference, _binding(reference, revision, "no-approval", "create"))
         return ("<section class='card' aria-labelledby='co-create-title'><div class='card-head'>"
                 "<h2 id='co-create-title' class='pill'>Onboard in production</h2>" + _chip("chip-warn", "Production")
-                + "</div>" + _onboard_form(reference, token, True, _early_state(_row_route(inputs.row), None, inputs.early_offer)) + "</section>")
+                + "</div>" + _onboard_form(reference, token, True, _early_state(_row_route(inputs.row), None, inputs.early_offer),
+                                           route=_row_route(inputs.row)) + "</section>")
     if status is not None and status["code"] == CREATED_VERIFIED and _row_route(inputs.row) == production_approval.CASE3_ROUTE:
         from . import case3_followup  # lazy: case3_followup imports this module
         return ("<section class='card' aria-labelledby='co-create-title'><div class='card-head'>"
@@ -807,7 +819,7 @@ def handle_create_post(values: Mapping[str, Any], inputs: Inputs, launch: Callab
     at most once, inside the single-run registry, and never after any refusal. ``issue(reference, revision, route)``
     records the one-CO approval when none exists (the single "Onboard in production" button); it is called only for an
     Approved CO whose only open gate is the missing approval. A ticked early-activation box (CE-only, owner decision
-    2026-10-29) calls ``issue(reference, revision, route, early_activation=True)``, also to replace a live approval that
+    2026-10-29; Case 3, owner decision 2026-12-14) calls ``issue(reference, revision, route, early_activation=True)``, also to replace a live approval that
     does not carry it yet; the run then reads the flag from the approval file only.
     """
     reference = _form(values, "reference")
@@ -817,7 +829,7 @@ def handle_create_post(values: Mapping[str, Any], inputs: Inputs, launch: Callab
     token = _form(values, "nonce")
     early = _form(values, "early_activation") == "1"
     early_args: dict[str, Any] = {"early_activation": True} if early else {}
-    if early and _row_route(inputs.row) != production_approval.ALLOWED_ROUTE:
+    if early and _row_route(inputs.row) not in production_approval.EARLY_ACTIVATION_ROUTES:
         TOKENS.consume("create", reference, "", token)
         return "early_activation_not_allowed"
     if (reason == "approval_missing" and _form(values, "issue_approval") == "1" and issue is not None

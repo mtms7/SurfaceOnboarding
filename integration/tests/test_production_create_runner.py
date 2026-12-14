@@ -387,12 +387,12 @@ class LiveDuplicateTests(Base):
             self.expect_refusal(self.harness(search=search), "duplicate_check_unavailable")
         self.expect_refusal(self.harness(demo={"status": 500, "hit": None, "count": None}), "duplicate_check_unavailable")
 
-    def test_a_duplicate_that_appears_after_the_form_was_filled_stops_before_consume_and_click(self):
-        row = {"name": "Someone Else", "domain": DOMAIN, "alternates": [], "emails": [], "deleted": False}
-        h = self.harness(search=Flip({"unused": reply([])}, {DOMAIN: reply([row])}))
-        self.expect_refusal(h, "duplicate_in_production")
-        self.assertGreaterEqual(h.page.search.calls[DOMAIN], 2)
-        self.assertNotIn("Confirm", h.page.clicks)
+    def test_one_duplicate_check_per_run_searches_each_domain_once(self):
+        # Owner request 2026-12-14 (CO-0895): one live duplicate check per run (right before the form opens), not two.
+        h = self.harness(search=Flip({"unused": reply([])}, {}))
+        self.assertEqual(h.go()["result"], "created_verified")
+        self.assertEqual(h.page.search.calls.get(DOMAIN), 1)
+        self.assertEqual(h.page.confirm_clicks, 1)
 
     def test_session_lost_at_the_final_check(self):
         class ThirdRefused(dict):
@@ -401,7 +401,7 @@ class LiveDuplicateTests(Base):
             def get(self, key, default=None):
                 if key == runner.PDR_SESSION_CHECK_VALUE:
                     self.calls += 1
-                    if self.calls >= 2:  # the early check, then the live pre-check right before the form opens
+                    if self.calls >= 2:  # the early signed-in check, then the live pre-check right before the form opens
                         return {"status": 401, "total": None, "rows": None}
                 return super().get(key, default)
         h = self.harness(search=ThirdRefused())
@@ -432,7 +432,7 @@ class LiveDuplicateTests(Base):
 
     def test_a_duplicate_found_right_before_the_form_opens_refuses_before_it_opens(self):
         row = {"name": "Someone Else", "domain": DOMAIN, "alternates": [], "emails": [], "deleted": False}
-        h = self.harness(search=Flip({"unused": reply([])}, {DOMAIN: reply([row])}))  # clean early, a match pre-form
+        h = self.harness(search={DOMAIN: reply([row])})  # the one check runs with the form closed, right before it opens
         self.expect_refusal(h, "duplicate_in_production")
         self.assertNotIn("Add Account", h.page.clicks)  # the form was never opened
 

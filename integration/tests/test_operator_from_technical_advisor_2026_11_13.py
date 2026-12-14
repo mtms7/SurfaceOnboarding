@@ -282,7 +282,7 @@ class CheckboxListPickerTests(unittest.TestCase):
         guard = c3.live.LiveRequestGuard()
         guard.create_used = True
         page = c3.FakeEditPage(guard, options=0, reply_id=ACCOUNT_ID)  # the edit reply is for THIS tenant
-        texts = {label: c3.Locator(count=1) for label in [*on_page, runner.PCR_EDIT_TITLE_TEXT]}
+        texts = {label: c3.Locator(count=1) for label in [*on_page, runner.PCR_EDIT_TITLE_PATTERN]}
         page.get_by_text = lambda text, exact=False: texts.get(text, c3.Locator(count=0))
         presses = []
         page.operator_input.press = lambda key, **_kw: presses.append(key)
@@ -310,7 +310,7 @@ class CheckboxListPickerTests(unittest.TestCase):
                          ("0", "1", "absent_form_default"))
         self.assertEqual(page.confirm.clicks, 1)
         self.assertEqual(presses, [])  # never Tab: it can select the focused option (CO-0839)
-        self.assertGreaterEqual(texts[runner.PCR_EDIT_TITLE_TEXT].clicks, 1)  # the list is closed by the dialog title
+        self.assertGreaterEqual(texts[runner.PCR_EDIT_TITLE_PATTERN].clicks, 1)  # the list is closed by the dialog title
 
     def test_no_label_saves_the_hours_and_closes_the_list(self):
         guard, page, texts, presses, c3 = self.make_page([])
@@ -318,7 +318,7 @@ class CheckboxListPickerTests(unittest.TestCase):
         result = self.run_edit(page, guard, c3, 24, [reply(None, None), reply(24, [])], diag)
         self.assertEqual((result, diag.get("operator")), (edit.VERIFIED, "unmatched"))
         self.assertEqual(presses, [])
-        self.assertGreaterEqual(texts[runner.PCR_EDIT_TITLE_TEXT].clicks, 1)
+        self.assertGreaterEqual(texts[runner.PCR_EDIT_TITLE_PATTERN].clicks, 1)
         self.assertEqual(page.operator_input.value, "")
 
     def test_an_operator_chip_we_did_not_choose_stops_before_confirm(self):
@@ -380,7 +380,8 @@ class OperatorProgressTests(unittest.TestCase):
                               running=False)
         self.assertEqual(stopped["status"], "failed")
         html = op.card_html(stopped)
-        self.assertIn("left open", html)
+        self.assertIn("may still be open", html)  # 2026-12-14: a create run now reloads the page to discard it
+        self.assertIn("close it with Cancel", html)
         self.assertIn("Maximum scan Duration field was not found", html)
 
     def test_only_the_newest_run_and_a_silent_end(self):

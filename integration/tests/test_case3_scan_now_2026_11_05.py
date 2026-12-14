@@ -275,12 +275,68 @@ class StepTests(unittest.TestCase):
         path = self.folder / records.RECORDS_SUBDIR / fu.WRITES_FILE
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
-    def step(self, edit_result, account_id=ACCOUNT_ID, result="scan_now_verified"):
+    def step(self, edit_result, account_id=ACCOUNT_ID, result="scan_now_verified", page=None):
         stamp = lambda: __import__("datetime").datetime(2026, 11, 5, 21, 0, tzinfo=__import__("datetime").timezone.utc)
         with mock.patch.object(runner, "_pcr_case3_scan_now", return_value=result) as inner:
-            out = runner._pcr_case3_scan_now_step(object(), object(), self.folder, "CO-0841", INTENDED,
-                                                  {"account_id": account_id}, edit_result, stamp)
+            out = runner._pcr_case3_scan_now_step(object() if page is None else page, object(), self.folder, "CO-0841",
+                                                  INTENDED, {"account_id": account_id}, edit_result, stamp)
         return out, inner
+
+    class ReloadPage:
+        """A page whose reload discards the Edit form unless ``held`` (a reload held back leaves the form showing)."""
+
+        def __init__(self, held=False, reload_fails=False):
+            self.held, self.reload_fails = held, reload_fails
+            self.form_open, self.calls = True, []
+
+        def reload(self, **kwargs):
+            self.calls.append(("reload", kwargs.get("wait_until")))
+            if self.reload_fails:
+                raise TimeoutError("reload")
+            if not self.held:
+                self.form_open = False
+
+        def wait_for_timeout(self, _ms):
+            pass
+
+        def _count(self):
+            return SimpleNamespace(count=lambda: 1 if self.form_open else 0)
+
+        def get_by_text(self, text, exact=False):
+            self.calls.append(("text", text))
+            return self._count()
+
+        def get_by_role(self, role, name=None, exact=False):
+            self.calls.append(("role", role, name))
+            return self._count()
+
+    def test_co_0895_a_form_left_open_is_discarded_by_a_reload_and_the_scan_still_starts(self):
+        # Owner request 2026-12-14: the Edit Account step stopped with its form open, the scan was skipped and the owner
+        # started it by hand (HAR: row menu "Scan now" -> one POST executeReconCampaign). Now the reload discards the form.
+        page = self.ReloadPage()
+        out, inner = self.step("edit_scan_control_absent_form_left_open", page=page)
+        self.assertEqual(out, "scan_now_verified")
+        inner.assert_called_once()
+        self.assertEqual(page.calls[0], ("reload", "domcontentloaded"))
+        self.assertIn(("text", runner.PCR_EDIT_TITLE_PATTERN), page.calls)
+        self.assertIn(("role", "button", live.CONFIRM_LABEL), page.calls)
+        self.assertEqual(self.lines()[-1]["result"], "scan_now_verified")
+        self.assertEqual(self.lines()[-1]["edit_form"], "discarded_by_reload")
+
+    def test_a_form_still_showing_after_the_reload_skips_the_scan(self):
+        for page in (self.ReloadPage(held=True), self.ReloadPage(reload_fails=True)):
+            out, inner = self.step("edit_scan_control_absent_form_left_open", page=page)
+            self.assertEqual(out, "scan_now_skipped_form_open")
+            inner.assert_not_called()
+            self.assertEqual(self.lines()[-1]["edit_form"], "still_open")
+
+    def test_no_reload_when_the_edit_closed_its_form(self):
+        page = self.ReloadPage()
+        page.form_open = False
+        out, _inner = self.step("edit_operator_unmatched", page=page)
+        self.assertEqual(out, "scan_now_verified")
+        self.assertEqual(page.calls, [])
+        self.assertNotIn("edit_form", self.lines()[-1])
 
     def test_runs_after_the_edit_and_records_the_result(self):
         out, inner = self.step("edit_verified")

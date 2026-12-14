@@ -57,12 +57,14 @@ _PRODUCTION_DRY_RUN_STEPS: tuple[tuple[str, tuple[tuple[str, frozenset[str] | No
 # The checks of a LIVE production create before its one Confirm (owner request 2026-11-03, CO-0814: the bar showed only
 # "Signing in ... checking duplicates and the form" while they ran). Outcome "ok_<n>" (n = searches: the tenant name and
 # each domain) or the refusal code; never a name or domain value.
+# Owner request 2026-12-14 (CO-0895): one duplicate check per run, right before the form opens ("pcr_dup_early" is no longer
+# written; it stays an accepted milestone so older runs' notes still load).
 PRODUCTION_CREATE_CHECKS: tuple[tuple[str, str], ...] = (
     ("pcr_signed_in", "Signed in to BackOffice production"),
-    ("pcr_dup_early", "Duplicate check in production: tenant name and every domain"),
-    ("pcr_dup_preform", "Duplicate check again, right before the Add Account form opens"),
+    ("pcr_dup_preform", "Duplicate check in production, right before the Add Account form opens: tenant name and every domain"),
     ("pcr_form", "Add Account form filled and every value read back"),
 )
+LEGACY_CREATE_CHECK_STEPS: tuple[str, ...] = ("pcr_dup_early",)
 
 # The Case 3 primary-user run (owner request 2026-11-11): fixed step words; outcomes are fixed result/state words only
 # (never a name or an email). Mapped to the card's steps by ``primary_user_progress``.
@@ -75,7 +77,8 @@ OPERATOR_EDIT_MILESTONES: tuple[str, ...] = ("op_start", "op_signed_in", "op_ten
 
 MILESTONE_STEPS = frozenset([*(step for table in (_CREATE_STEPS, _RENEWAL_STEPS, _PRODUCTION_DRY_RUN_STEPS)
                                for _label, matchers in table for step, _outcomes in matchers),
-                             *(step for step, _label in PRODUCTION_CREATE_CHECKS), *PRIMARY_USER_MILESTONES,
+                             *(step for step, _label in PRODUCTION_CREATE_CHECKS), *LEGACY_CREATE_CHECK_STEPS,
+                             *PRIMARY_USER_MILESTONES,
                              *OPERATOR_EDIT_MILESTONES])
 
 PENDING, ACTIVE, DONE, FAILED = "pending", "active", "done", "failed"

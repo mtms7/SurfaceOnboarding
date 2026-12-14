@@ -47,7 +47,11 @@ class CardTests(base.Base):
         self.assertIn(BOX, ui.create_card_html(self.inputs(row=row)))
 
     def test_other_routes_never_show_it(self):
-        self.assertEqual(ui._early_state("case_3_combined_baseline", None, True), "")
+        self.assertEqual(ui._early_state(approval.SURFACE_RENEWAL_ROUTE, None, True), "")
+        self.assertEqual(ui._early_state(None, None, True), "")
+        # Owner decision 2026-12-14 (CO-0895): Case 3 follows the same window rule as CE-only.
+        self.assertEqual(ui._early_state("case_3_combined_baseline", None, True), "offer")
+        self.assertEqual(ui._early_state("case_3_combined_baseline", None, False), "")
 
 
 class DashboardTests(base.unittest.TestCase):

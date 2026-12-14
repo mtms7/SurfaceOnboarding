@@ -81,13 +81,17 @@ class ApprovalTests(base.Base):
             with self.assertRaisesRegex(approval.ApprovalRefused, "approval_already_active_for_co"):
                 self.issue(REF + "-X", **kw)
 
-    def test_only_true_and_only_ce_only(self):
+    def test_only_true_and_never_for_the_surface_renewal(self):
         for value in ("1", 1, None):
             with self.assertRaisesRegex(approval.ApprovalRefused, "early_activation_not_allowed"):
                 self.issue(REF + "-Y", early_activation=value)
         with self.assertRaisesRegex(approval.ApprovalRefused, "early_activation_not_allowed"):
-            approval.issue(self.dir / "c3.json", "PROD-C3-0798-X", CO, CASE3_ROUTE, REV, OWNER, frozenset({OWNER}), NOW,
-                           tenant_name="Example", early_activation=True)
+            approval.issue(self.dir / "sr.json", "PROD-SR-0798-X", CO, approval.SURFACE_RENEWAL_ROUTE, REV, OWNER,
+                           frozenset({OWNER}), NOW, early_activation=True)
+        # Owner decision 2026-12-14 (CO-0895): Case 3 may carry it (test_case3_early_activation_2026_12_14).
+        record = approval.issue(self.dir / "c3.json", "PROD-C3-0798-X", CO, CASE3_ROUTE, REV, OWNER, frozenset({OWNER}), NOW,
+                                tenant_name="Example", early_activation=True)
+        self.assertIs(record["early_activation"], True)
 
     def test_a_hand_edited_flag_that_is_not_true_makes_the_file_unreadable(self):
         stored = self.records()

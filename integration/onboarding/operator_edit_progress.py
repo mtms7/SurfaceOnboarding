@@ -103,6 +103,7 @@ REFUSAL_TEXT = {
     "edit_session_expired": "the BackOffice session expired; nothing was changed.",
     "edit_form_unavailable": "the Edit Account form did not open as expected; nothing was saved.",
     "edit_scan_control_absent": "the Maximum scan Duration field was not found; nothing was saved.",
+    "edit_operator_menu_open": "the Operator list could not be closed, so nothing behind it was clicked; nothing was saved.",
     "runner_ended_without_a_result": "the run ended without recording a result; check the tenant in BackOffice.",
 }
 
@@ -119,7 +120,9 @@ def banner(result: str | None, hours: int = edit.SCAN_HOURS) -> tuple[str, str] 
     base = word[:-len("_form_left_open")] if word.endswith("_form_left_open") else word
     text = "Operator NOT set: " + (REFUSAL_TEXT.get(base) or "stopped (" + base + ").")
     if base != word:
-        text += " The Edit Account form was left open in the BackOffice window: close it with Cancel."
+        # 2026-12-14: after a create the run now reloads the page to discard it (unsaved) before "Scan now".
+        text += (" The Edit Account form may still be open in the BackOffice window: if it is, close it with Cancel"
+                 " (never Confirm).")
     return "bad", text
 
 

@@ -53,14 +53,15 @@ class CheckProgressTests(unittest.TestCase):
 
     def test_states(self):
         rows = run_progress.production_create_checks(self.events(), running=True)
-        self.assertEqual([state for _l, state in rows], ["active", "pending", "pending", "pending"])
-        rows = run_progress.production_create_checks(self.events(("pcr_signed_in", "ok"), ("pcr_dup_early", "ok_3")),
+        # Owner request 2026-12-14 (CO-0895): one duplicate check per run (pcr_dup_preform), so three rows.
+        self.assertEqual([state for _l, state in rows], ["active", "pending", "pending"])
+        rows = run_progress.production_create_checks(self.events(("pcr_signed_in", "ok"), ("pcr_dup_preform", "ok_3")),
                                                      running=True)
-        self.assertEqual([state for _l, state in rows], ["done", "done", "active", "pending"])
+        self.assertEqual([state for _l, state in rows], ["done", "done", "active"])
         self.assertIn("3 searches, no match", rows[1][0])
         rows = run_progress.production_create_checks(
-            self.events(("pcr_signed_in", "ok"), ("pcr_dup_early", "duplicate_in_production")), running=False)
-        self.assertEqual([state for _l, state in rows], ["done", "failed", "pending", "pending"])
+            self.events(("pcr_signed_in", "ok"), ("pcr_dup_preform", "duplicate_in_production")), running=False)
+        self.assertEqual([state for _l, state in rows], ["done", "failed", "pending"])
         self.assertIn("duplicate_in_production", rows[1][0])
         done = run_progress.production_create_checks(self.events(*[(step, "ok_3" if "dup" in step else "ok")
                                                                    for step, _l in run_progress.PRODUCTION_CREATE_CHECKS]),

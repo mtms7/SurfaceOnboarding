@@ -11337,9 +11337,36 @@ def _pcr_live_duplicate_problem(page: Any, tenant_name: str, primary_domain: str
 
 def _pcr_live_duplicate_problems(page: Any, tenant_name: str, domains: tuple[str, ...], control: Any = None,
                                  extras: dict[str, Any] | None = None) -> str | None:
-    """``_pcr_live_duplicate_problem`` for the name and each domain in turn (CE-only: one domain, so one call); the first reason."""
+    """``_pcr_live_duplicate_problem`` over the name and EVERY domain; the first reason (in domain order).
+
+    Owner request 2026-12-14 (CO-0895, 8 domains: two passes took 7.5 min and the pre-form reads went stale): the session
+    check, the two positive-control searches and the tenant-name search run ONCE per pass, then each domain is searched
+    once; every domain still gets the same verdict (control, name, its own domain reply, demo list) as before. The same
+    reads, never repeated: 3 + 1 + n table reads instead of 5 x n.
+    """
+    import hashlib
+
+    from integration.onboarding import production_create_live as live
+
+    if not domains:
+        return "duplicate_check_unavailable"  # never a clearance without a domain to check
+    session = _pdr_session_problem(page)
+    if session:
+        return session
+    if isinstance(control, dict) and isinstance(control.get("name"), str) and extras is not None:
+        extras["search_control"] = hashlib.sha256(control["name"].casefold().encode("utf-8")).hexdigest()[:16]
+    if not (isinstance(control, dict) and isinstance(control.get("name"), str) and isinstance(control.get("domain"), str)):
+        control_replies: tuple[Any, Any] = (None, None)
+    else:
+        control_replies = (_pcr_search(page, control["name"]), _pcr_search(page, control["domain"]))
+    problem = live.control_problem(control, control_replies[0], control_replies[1])
+    if problem is not None:
+        return problem  # an unproven search is never a clearance: no target search is worth making
+    name_reply = _pcr_search(page, tenant_name)
+    reader = _pdr_reader(page)
     for domain in domains:
-        problem = _pcr_live_duplicate_problem(page, tenant_name, domain, control, extras)
+        problem = live.checked_duplicate_problem(control, control_replies, name_reply, _pcr_search(page, domain),
+                                                 reader.demo_reply([domain]), tenant_name, domain)
         if problem is not None:
             return problem
     return None
@@ -11383,9 +11410,62 @@ def case3_live_intended(source: Case3FillSource, plan: dict[str, Any], run_day: 
 
 
 PCR_EDIT_RESPONSE_MS = 30_000
-PCR_EDIT_TITLE_TEXT = "EDIT ACCOUNT"  # the Edit dialog's static title (owner screenshots 2026-11-13)
+PCR_EDIT_TITLE_TEXT = "EDIT ACCOUNT"  # the Edit dialog's static title as SHOWN (owner screenshots 2026-11-13)
+# CO-0895 2026-12-14 diagnostics: the exact text "EDIT ACCOUNT" is not in the DOM (0 matches; shown upper-case by CSS), so
+# the title is matched case-insensitively.
+PCR_EDIT_TITLE_PATTERN = re.compile(r"^\s*edit account\s*$", re.IGNORECASE)
 PCR_EDIT_OPTION_POLLS = 10  # x 500 ms: the operator options load after typing
 PCR_EDIT_REREADS = 3        # x 2 s: the row re-read after the edit reply
+
+
+PCR_EDIT_DIAG_CAP = 99
+
+
+def _pcr_error_word(exc: BaseException) -> str:
+    """The exception's class name only (e.g. ``TimeoutError``): never its message, which may quote page text."""
+    name = type(exc).__name__
+    return name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,40}", name) else "Error"
+
+
+def _pcr_edit_snapshot(page: Any) -> dict[str, str]:
+    """Counts-only picture of the Edit Account dialog when the edit stops (owner request 2026-12-14, CO-0895: the post-create
+    edit has stopped on every live run and nothing said why). Each value is a small number, "true"/"false" or "?" (unreadable);
+    never a label, a value, an option text or page text."""
+    from integration.onboarding import production_create_live as live
+
+    def count(make: Any) -> str:
+        try:
+            return str(min(int(make().count()), PCR_EDIT_DIAG_CAP))
+        except Exception:
+            return "?"
+
+    def flag(make: Any) -> str:
+        try:
+            located = make()
+            return "true" if located.count() and located.first.is_visible() else "false"
+        except Exception:
+            return "?"
+
+    def expanded() -> str:
+        try:
+            value = page.locator(OPERATOR_ACCOUNT_INPUT_SELECTOR).first.get_attribute("aria-expanded")
+        except Exception:
+            return "?"
+        return value if value in ("true", "false") else "none"
+
+    return {
+        "dialogs": count(lambda: page.get_by_role("dialog")),
+        "edit_titles": count(lambda: page.get_by_text(PCR_EDIT_TITLE_PATTERN)),
+        "listboxes": count(lambda: page.get_by_role("listbox")),
+        "options_all": count(lambda: page.get_by_role("option")),
+        "operator_inputs": count(lambda: page.locator(OPERATOR_ACCOUNT_INPUT_SELECTOR)),
+        "operator_expanded": expanded(),
+        "advanced_buttons": count(lambda: page.get_by_text(production_dry_run.ADVANCED_BUTTON_TEXT, exact=True)),
+        "advanced_visible": flag(lambda: page.get_by_text(production_dry_run.ADVANCED_BUTTON_TEXT, exact=True)),
+        "scan_labels": count(lambda: page.get_by_text(production_dry_run.MAX_SCAN_DURATION_LABEL, exact=True)),
+        "cancel_buttons": count(lambda: page.get_by_role("button", name="Cancel", exact=True)),
+        "confirm_buttons": count(lambda: page.get_by_role("button", name=live.CONFIRM_LABEL, exact=True)),
+    }
 
 
 def _pcr_selected_operators(page: Any) -> list[str] | None:
@@ -11456,15 +11536,47 @@ def _pcr_pick_operator(page: Any, operator: str, diag: dict[str, str] | None = N
         return None, "edit_operator_control_absent"
     if _verify_operator_account_empty(page) is not None:
         return None, "edit_operator_not_empty"
-    def close_menu() -> None:
-        # CO-0839 2026-11-13: never Tab (it can SELECT the focused option) and never Escape (it could close the form). A click
-        # on the dialog's own static title closes the list without choosing anything (CO-0843: an open list covered Cancel).
+    def expanded() -> str:
         try:
-            title = page.get_by_text(PCR_EDIT_TITLE_TEXT, exact=True)
-            if title.count() == 1:
-                title.first.click(timeout=FIELD_TIMEOUT_MS)
+            value = control.first.get_attribute("aria-expanded")
         except Exception:
-            pass
+            return "?"
+        return value if value in ("true", "false") else "none"
+
+    def close_menu() -> bool:
+        """Close the operator list without choosing anything; True unless it is proven still open.
+
+        CO-0839 2026-11-13: never Tab (it can SELECT the focused option) and never Escape (it could close the form).
+        CO-0895 2026-12-14 (diagnostics + owner HAR): the title click never happened (no exact "EDIT ACCOUNT" in the DOM), the
+        list stayed open (aria-expanded true) and covered "Advanced options" and Cancel. Now: blur the search input first (the
+        react-select closes its menu on blur and selects nothing), then the title, matched case-insensitively."""
+        outcome = "not_tried"
+        try:
+            control.first.evaluate("el => el.blur()")
+            outcome = "blurred"
+        except Exception as exc:
+            outcome = "blur_failed_" + _pcr_error_word(exc)
+        state = expanded()
+        if state != "false":  # open, or not proven closed: the title click too (it selects nothing)
+            try:
+                title = page.get_by_text(PCR_EDIT_TITLE_PATTERN)
+                titles = title.count()
+                if titles == 1:
+                    title.first.click(timeout=FIELD_TIMEOUT_MS)
+                    outcome += "_title_clicked"
+                else:
+                    outcome += "_titles_" + str(min(titles, PCR_EDIT_DIAG_CAP))
+            except Exception as exc:
+                outcome += "_title_failed_" + _pcr_error_word(exc)
+            state = expanded()
+        if diag is not None:  # 2026-12-14 diagnostics: did the list close (counts and fixed words only)
+            diag["menu_close"] = outcome
+            diag["menu_after_close"] = state
+            try:
+                diag["listboxes_after_close"] = str(min(page.get_by_role("listbox").count(), PCR_EDIT_DIAG_CAP))
+            except Exception:
+                diag["listboxes_after_close"] = "?"
+        return state != "true"
 
     try:
         control.first.click(timeout=FIELD_TIMEOUT_MS)
@@ -11476,9 +11588,12 @@ def _pcr_pick_operator(page: Any, operator: str, diag: dict[str, str] | None = N
             control.first.fill(term, timeout=FIELD_TIMEOUT_MS)
             # CO-0839 2026-11-13: 99+ role=option items that were not the operator list (another select's hidden options):
             # only labels that name an operator count, and the exact candidate labels are tried when they do not match.
-            listed = [text for text in _pcr_option_labels(page) if "operator" in text.casefold()]
+            shown_all = _pcr_option_labels(page)
+            listed = [text for text in shown_all if "operator" in text.casefold()]
             if diag is not None:
                 diag["option_items"] = str(min(len(listed), 99))
+                diag["option_items_all"] = str(min(len(shown_all), PCR_EDIT_DIAG_CAP))  # before the "operator" filter
+                diag["search_terms"] = str(int(diag.get("search_terms", "0")) + 1)
             label, code = edit.pick_operator(listed, operator)
             by_role = label is not None
             if label is None and code != "edit_operator_ambiguous":
@@ -11490,17 +11605,19 @@ def _pcr_pick_operator(page: Any, operator: str, diag: dict[str, str] | None = N
                 break
         if label is None:
             control.first.fill("", timeout=FIELD_TIMEOUT_MS)
-            close_menu()
-            return None, code
+            # An open list would cover "Advanced options" and Cancel: stop rather than click behind it.
+            return (None, code) if close_menu() else (None, "edit_operator_menu_open")
         options = (page.get_by_role("option", name=label, exact=True) if by_role
                    else page.get_by_text(label, exact=True))
         if options.count() != 1:
             control.first.fill("", timeout=FIELD_TIMEOUT_MS)
-            close_menu()
-            return None, "edit_operator_ambiguous"
+            return (None, "edit_operator_ambiguous") if close_menu() else (None, "edit_operator_menu_open")
         options.first.click(timeout=FIELD_TIMEOUT_MS)
-        close_menu()
-    except Exception:
+        if not close_menu():
+            return None, "edit_operator_menu_open"
+    except Exception as exc:
+        if diag is not None:
+            diag["operator_error"] = _pcr_error_word(exc)
         close_menu()
         return None, "edit_operator_select_failed"
     chips = _pcr_selected_operators(page)
@@ -11541,13 +11658,27 @@ def _pcr_case3_edit(page: Any, guard: Any, intended: dict[str, Any], expected_ro
     if before != "ok":
         return before
 
-    def stop(code: str) -> str:
-        return code if _spycloud_cancel(page) else code + "_form_left_open"
+    stage = {"at": "open_row"}  # 2026-12-14 diagnostics: the last action started before a stop (a fixed word)
+
+    def stop(code: str, exc: BaseException | None = None) -> str:
+        if diag is not None:  # owner request 2026-12-14 (CO-0895): say why, counts and fixed words only
+            diag["stop_stage"] = stage["at"]
+            if exc is not None:
+                diag["stop_error"] = _pcr_error_word(exc)
+            try:
+                diag.update({"stop_" + key: value for key, value in _pcr_edit_snapshot(page).items()})
+            except Exception:
+                diag["stop_snapshot"] = "?"
+        closed = _spycloud_cancel(page)
+        if diag is not None:
+            diag["cancel"] = "closed" if closed else "not_proven"
+        return code if closed else code + "_form_left_open"
 
     try:
         _open_row_action(page, name, SPYCLOUD_EDIT_SELECTOR)
-    except Exception:
-        return stop("edit_form_unavailable")
+    except Exception as exc:
+        return stop("edit_form_unavailable", exc)
+    stage["at"] = "wait_form"
     confirm = page.get_by_role("button", name=live.CONFIRM_LABEL, exact=True)
     try:
         for _ in range(PCR_EDIT_OPTION_POLLS):
@@ -11563,13 +11694,14 @@ def _pcr_case3_edit(page: Any, guard: Any, intended: dict[str, Any], expected_ro
                 except Exception:
                     pass
             return stop("edit_form_unavailable")
-    except Exception:
-        return stop("edit_form_unavailable")
+    except Exception as exc:
+        return stop("edit_form_unavailable", exc)
     mark("op_form_open")
     picked = None
     if not operator:
         mark("op_operator", "none")
     if operator:
+        stage["at"] = "operator"
         picked, problem = _pcr_pick_operator(page, operator, diag)
         mark("op_operator", "picked" if picked else "unmatched" if problem in ("edit_operator_not_found",
                                                                                "edit_operator_ambiguous") else "failed")
@@ -11581,11 +11713,14 @@ def _pcr_case3_edit(page: Any, guard: Any, intended: dict[str, Any], expected_ro
             return stop(problem)
     label = production_dry_run.MAX_SCAN_DURATION_LABEL
     try:
+        stage["at"] = "scan_lookup"
         control = _pdr_advanced_text(page, label)
         if control is None:  # open "Advanced options" (one or two sections) until the duration control shows
             expanders = page.get_by_text(production_dry_run.ADVANCED_BUTTON_TEXT, exact=True)
             for index in range(min(expanders.count(), 2)):
+                stage["at"] = "advanced_click_" + str(index + 1)
                 expanders.nth(index).click(timeout=FIELD_TIMEOUT_MS)
+                stage["at"] = "scan_lookup_after_" + str(index + 1)
                 control = _pdr_advanced_text(page, label)
                 if control is not None:
                     break
@@ -11599,11 +11734,13 @@ def _pcr_case3_edit(page: Any, guard: Any, intended: dict[str, Any], expected_ro
             mark("op_scan", "absent")
             return stop("edit_scan_control_absent")
         else:
+            stage["at"] = "scan_fill"
             control.first.fill(str(hours), timeout=FIELD_TIMEOUT_MS)
             if control.first.input_value() != str(hours):
                 mark("op_scan", "mismatch")
                 return stop("edit_fill_mismatch")
             mark("op_scan", "set")
+        stage["at"] = "chips"
         chips = _pcr_selected_operators(page)
         # A chip reader that sees nothing ([] / None) is not proven on this form, so it never blocks; any chip that is not
         # exactly ours does. The re-read after the save is strict both ways (production_case3_edit.after_edit).
@@ -11612,6 +11749,7 @@ def _pcr_case3_edit(page: Any, guard: Any, intended: dict[str, Any], expected_ro
             if diag is not None:
                 diag["chips_before_confirm"] = "unreadable" if chips is None else str(len(chips))
             return stop("edit_operator_unexpected")
+        stage["at"] = "confirm_check"
         if confirm.count() != 1 or not confirm.first.is_enabled():
             if diag is not None:
                 try:
@@ -11620,8 +11758,8 @@ def _pcr_case3_edit(page: Any, guard: Any, intended: dict[str, Any], expected_ro
                 except Exception:
                     pass
             return stop("edit_confirm_unavailable")
-    except Exception:
-        return stop("edit_scan_control_absent")
+    except Exception as exc:
+        return stop("edit_scan_control_absent", exc)
     try:
         record("write_started")
     except Exception:
@@ -11790,10 +11928,31 @@ def _pcr_case3_scan_now(page: Any, guard: Any, intended: dict[str, Any], account
     return "scan_now_unverified"
 
 
+PCR_DISCARD_SETTLE_MS = 1_000
+
+
+def _pcr_discard_open_form(page: Any) -> bool:
+    """Close an Edit Account form the edit step left open WITHOUT saving it (owner request 2026-12-14, CO-0895: the scan was
+    skipped because the form stayed open, and the owner had to start it by hand). The BackOffice page is reloaded: a reload
+    is a GET, the unsaved form is discarded, and the edit is no longer armed in the guard, so no edit request can go out.
+    True only when afterwards neither the dialog's title nor a Confirm button is on the page (a reload that was held back,
+    e.g. by a "leave page?" prompt that Playwright dismisses, leaves the form there: False, nothing else happens)."""
+    from integration.onboarding import production_create_live as live
+
+    try:
+        page.reload(wait_until="domcontentloaded", timeout=SEARCH_RESPONSE_TIMEOUT_MS)
+        page.wait_for_timeout(PCR_DISCARD_SETTLE_MS)
+        return (page.get_by_text(PCR_EDIT_TITLE_PATTERN).count() == 0
+                and page.get_by_role("button", name=live.CONFIRM_LABEL, exact=True).count() == 0)
+    except Exception:
+        return False
+
+
 def _pcr_case3_scan_now_step(page: Any, guard: Any, parent: Path, reference: str, intended: dict[str, Any],
                              strict_state: dict[str, Any], edit_result: str, stamp: Any) -> str:
-    """Run ``_pcr_case3_scan_now`` once after the post-create Edit Account and record its result (never raises). Skipped
-    (recorded) when the Edit form may still be open: a click on the page then could land in that form."""
+    """Run ``_pcr_case3_scan_now`` once after the post-create Edit Account and record its result (never raises). When the
+    edit left its form open, the form is first discarded by a page reload (``_pcr_discard_open_form``, owner request
+    2026-12-14); only when that cannot be proven is the scan skipped (recorded): a click could then land in that form."""
     from integration.onboarding import case3_followup
     from integration.onboarding import production_case3_scan_now as scan_now
 
@@ -11803,9 +11962,12 @@ def _pcr_case3_scan_now_step(page: Any, guard: Any, parent: Path, reference: str
         case3_followup._record(parent, reference, scan_now.STEP, result, stamp(), detail)
 
     account_id = strict_state.get("account_id")
+    form_left_open = str(edit_result).endswith("_form_left_open")
+    if form_left_open:
+        detail["edit_form"] = "discarded_by_reload" if _pcr_discard_open_form(page) else "still_open"
     if not isinstance(account_id, str) or not re.fullmatch(SURFACE_ACCOUNT_ID_PATTERN, account_id):
         result = "scan_now_account_id_unknown"
-    elif str(edit_result).endswith("_form_left_open"):
+    elif form_left_open and detail.get("edit_form") != "discarded_by_reload":
         result = "scan_now_skipped_form_open"
     else:
         try:
@@ -12515,8 +12677,10 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
     # Owner decision 2026-10-29 (CO-0801): the CSM early-activation exception is ONLY the owner's flag on this CE-only
     # approval. It opens the timing gate (csm_request_recorded) and lets the one Pending Core Plus term stand in when no
     # Active term exists. The licence still starts on the run day and ends on that term's end.
-    early_activation = not case3 and approval_record.get("early_activation") is True
-    read_source = load_source or ((lambda ref: ce_fill_source(ref, early_activation=True)) if early_activation
+    # Owner decision 2026-12-14 (CO-0895): the flag on a Case 3 approval opens the timing gate only; the Case 3 source read is
+    # unchanged (Active terms required, no Pending stand-in) and the licence starts on the run day as every Case 3 create does.
+    early_activation = approval_record.get("early_activation") is True
+    read_source = load_source or ((lambda ref: ce_fill_source(ref, early_activation=True)) if early_activation and not case3
                                   else ROUTES[route].load_source)
 
     # 2. Intended values: the fixed Salesforce reads of the Dev runner; start date = the day of creation.
@@ -12617,9 +12781,10 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
                 return refused(worker_problem)
             _pcr_note(reference, "pcr_signed_in", "ok", stamp)
             control = facts.get("control")
-            early = _pcr_live_duplicate_problems(page, source.tenant_name, live_domains, control, extras)
+            # Owner request 2026-12-14 (CO-0895): ONE live duplicate check per run, the one right before the form opens
+            # (``fill``); it refuses before the form is touched. Here only the signed-in check (one table read) still runs.
+            early = _pdr_session_problem(page)
             searches = "ok_" + str(1 + len(live_domains))  # the tenant name, then each domain
-            _pcr_note(reference, "pcr_dup_early", early or searches, stamp)
             session_codes = ("production_session_expired", "production_session_not_ready")
             if early in session_codes:
                 extras["form_fields_checked"] = _pdr_session_stage_fields(page)  # names which read stage failed

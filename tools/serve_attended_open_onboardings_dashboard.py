@@ -9841,7 +9841,7 @@ def _issue_one_co_approval(inputs: create_ui.Inputs, reference: str, revision: s
     Only the owner on the desktop: the signed-in operator must be on the issuer list, the pinned Salesforce org must be the
     expected one, the CO must be Approved with one valid domain and no IDs, and the revision must be the one shown. It
     unlocks nothing by itself and writes nothing to Salesforce or BackOffice. Any problem returns False (nothing recorded).
-    ``early_activation`` (CE-only, the owner's ticked CSM exception box, 2026-10-29) is recorded on the approval under its
+    ``early_activation`` (CE-only, and Case 3 since 2026-12-14; the owner's ticked CSM exception box, 2026-10-29) is recorded on the approval under its
     own reference (suffix ``-EA``), replacing a live approval of the same revision that does not carry it."""
     from tools import issue_production_approval as issuer_tool
     try:

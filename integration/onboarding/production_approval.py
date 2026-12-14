@@ -46,7 +46,9 @@ REQUIRED_FIELDS = frozenset({"approval_ref", "co_reference", "route", "scope", "
 # Path B step (b), owner go 2026-10-22: a Case 3 record also carries the owner-confirmed tenant name it was approved for.
 # Owner decision 2026-10-29 (CO-0801, CSM exception): a CE-only record may carry ``early_activation: true``, the owner's
 # recorded CSM request to activate before the licence start (the create gate's ``csm_request_recorded``). Only ever True.
+# Owner decision 2026-12-14 (CO-0895): a Case 3 record may carry it too (it only opens the timing gate there).
 RECORD_FIELDS = REQUIRED_FIELDS | {"consumed_at", "superseded_at", "tenant_name", "early_activation"}
+EARLY_ACTIVATION_ROUTES = frozenset({ALLOWED_ROUTE, CASE3_ROUTE})
 TENANT_NAME_MAX = 80
 CO_REFERENCE = re.compile(r"CO-[0-9]{4,10}")
 ISSUER = re.compile(r"[^\s<>'\"]{1,254}")
@@ -113,7 +115,7 @@ def _valid_record(key: Any, record: Any) -> bool:
             and ("tenant_name" not in record
                  or (record["route"] == CASE3_ROUTE and valid_tenant_name(record["tenant_name"])))
             and ("early_activation" not in record
-                 or (record["route"] == ALLOWED_ROUTE and record["early_activation"] is True))
+                 or (record["route"] in EARLY_ACTIVATION_ROUTES and record["early_activation"] is True))
             and isinstance(record["issued_by"], str) and ISSUER.fullmatch(record["issued_by"]) is not None
             and _parse(record["issued_at"]) is not None and _parse(record["expires_at"]) is not None
             and ("consumed_at" not in record or _parse(record["consumed_at"]) is not None)
@@ -154,7 +156,8 @@ def issue(path: Path, approval_ref: str, co_reference: str, route: str, source_r
     """Record a one-CO production approval (CE-only or Case 3). Raises ApprovalRefused(reason) on anything invalid.
 
     A Case 3 approval needs the confirmed ``tenant_name`` it is bound to; a CE-only approval takes none. ``early_activation``
-    (CE-only only) records the owner's CSM exception; it supersedes a live same-revision approval that does not carry it."""
+    (CE-only, and Case 3 since 2026-12-14) records the owner's CSM exception; it supersedes a live same-revision approval that
+    does not carry it. The Surface renewal never takes it."""
     if scope_for(route) is None:
         raise ApprovalRefused("route_not_ce_only")
     if route == CASE3_ROUTE:
@@ -162,7 +165,7 @@ def issue(path: Path, approval_ref: str, co_reference: str, route: str, source_r
             raise ApprovalRefused("invalid_tenant_name")
     elif tenant_name is not None:
         raise ApprovalRefused("tenant_name_not_allowed")
-    if early_activation is not False and (early_activation is not True or route != ALLOWED_ROUTE):
+    if early_activation is not False and (early_activation is not True or route not in EARLY_ACTIVATION_ROUTES):
         raise ApprovalRefused("early_activation_not_allowed")
     if (not isinstance(allowed_issuers, frozenset) or not isinstance(issued_by, str)
             or issued_by not in allowed_issuers or not ISSUER.fullmatch(issued_by)):
