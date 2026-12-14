@@ -1,3 +1,91 @@
+# Unattended dashboards, no windows (2026-12-14) - PC tab, PowerShell, in the repo folder; each step ONLY after your go
+
+What changed (local files, nothing committed): tools/keep_vm_tunnel.ps1 (the loop no longer dies on ssh's stderr; logs exit code + reason, backs off, one "VM unreachable since ..." line per hour), tools/register_vm_tunnel_task.ps1 (task runs through conhost --headless = no window), NEW tools/keep_attended_dashboard.ps1 + tools/register_attended_dashboard_task.ps1 (PC dashboard watchdog, same hidden launcher).
+The VM 172.26.37.20 itself is still down (IT): these steps do not fix that; the tunnel connects by itself once the VM answers.
+Do NOT run these while a production create is running. None of them stops the running PC dashboard.
+
+## Step 1 - PC: re-register the VM tunnel task with the hidden launcher (replaces SurfaceOnboarding-VmTunnel; no password)
+
+    powershell -ExecutionPolicy Bypass -File tools/register_vm_tunnel_task.ps1 -WhatIf
+    powershell -ExecutionPolicy Bypass -File tools/register_vm_tunnel_task.ps1
+
+Expect a warning "The VM 172.26.37.20 does not answer now ..." (VM down), then "Registered and started SurfaceOnboarding-VmTunnel (replaced 1 running loop(s))". Check: `Get-Content $env:LOCALAPPDATA/SurfaceOnboarding/vm-tunnel.log -Tail 5`.
+Undo: `powershell -ExecutionPolicy Bypass -File tools/register_vm_tunnel_task.ps1 -Remove`
+
+## Step 2 - PC: register the PC dashboard watchdog (new task SurfaceOnboarding-Dashboard). -Mode is YOUR choice
+
+Production = every automatic start opens the guarded production create path (-ProductionSessions, as you start it today); DevOnly = closed. Never -Restart, never -RemoteStart.
+
+    powershell -ExecutionPolicy Bypass -File tools/register_attended_dashboard_task.ps1 -Mode Production -PythonPath .venv-renewal-playwright/Scripts/python.exe -WhatIf
+    powershell -ExecutionPolicy Bypass -File tools/register_attended_dashboard_task.ps1 -Mode Production -PythonPath .venv-renewal-playwright/Scripts/python.exe
+
+Expect "Registered and started SurfaceOnboarding-Dashboard (mode Production)". With the dashboard already up, the log only says "dashboard is listening ... (PID ...)": `Get-Content $env:LOCALAPPDATA/SurfaceOnboarding/dashboard-watchdog.log -Tail 5`.
+From the next sign-in it starts the dashboard hidden and opens it in the automation Chrome window; you sign in (SSO) yourself, BackOffice SSO + MFA stay yours. You can close this PowerShell tab afterwards.
+Undo: `powershell -ExecutionPolicy Bypass -File tools/register_attended_dashboard_task.ps1 -Remove` (stops the watchdog only; the dashboard keeps running)
+
+
+# Dashboard down 2026-12-14: VM 172.26.37.20 does not answer (ssh 22 and 8443) - run ONLY after your go (PC tab, PowerShell)
+
+Diagnosis (read-only, 2026-12-14 ~09:55 local): the tunnel task SurfaceOnboarding-VmTunnel is running and retries every 5 min, but nothing listens on 127.0.0.1:8443 and the VM gives no answer on TCP 22, TCP 8443 or ping. FortiClient VPN is up (Ethernet 4, route 172.26.0.0/16). Failing without a break since 2026-12-13 20:48. Start-ScheduledTask will NOT help.
+
+## Step A - you: disconnect and reconnect the Pentera FortiClient VPN, then tell Claude "reconnected" (Claude re-tests port 22)
+
+## Step B - PC, only once port 22 answers: is the dashboard running, which release is active (one password prompt, no sudo)
+
+    ssh -t workato@172.26.37.20 "systemctl is-active surface-onboarding-dashboard nginx; readlink /opt/surface-onboarding/app; uptime"
+
+Expect two "active" lines, then app-r45-staged-20261210 (r45 activated) or app-r44-staged-20261210 (r45 only staged), then the uptime. Paste the output to Claude.
+
+If port 22 still gives no answer after the VPN reconnect, the VM itself is off or unreachable: it has to be powered on from the virtualisation console (IT). Nothing here can fix that.
+
+Re-test after the VPN reconnect (2026-12-14 ~10:00 local): STILL no answer from 172.26.37.20 (22, 8443, ping). The VPN path works: the gateway 172.26.0.1 answers ping. The other lab VM 172.26.37.12 does not answer either. So the VM (or its host/segment) is down: ask IT to check and power on 172.26.37.20. Once it answers, run Step B above.
+
+## While the VM is down: CO-0895 from the PC's own dashboard (the create runs on the PC anyway) - each ONLY after your go
+
+The PC's Redash clone is fresh (collected 2026-12-14 17:51 UTC); only the push to the VM fails.
+
+Step C - Claude runs (read-only Salesforce reads through the PC's sf alias, no browser, no write): `production_review_inputs("CO-0895")` and the duplicate check against the PC's clone.
+
+Step C result (2026-12-14): CO-0895 is Case 3 (Surface + CE), duplicate check clear, but its term starts 2027-01-01, so the production create opens only from 2026-12-30 (timing gate).
+Owner decision 2026-12-14: early activation is now allowed for Case 3 (uncommitted change). On the CO-0895 page tick "Early activation (CSM exception)", then click "Onboard in production" - only after Claude reports the full test suite green.
+
+2026-12-14 after the first run stopped (duplicate_check_stale, nothing created): ONE duplicate check per run now. Restart the PC dashboard (PC PowerShell tab, repo folder), then re-open CO-0895 and click "Onboard in production" only after Claude reports the full suite green (the early activation is already recorded on the approval):
+
+    powershell -ExecutionPolicy Bypass -File tools/start_attended_dashboard.ps1 -Restart -ProductionSessions -PythonPath .venv-renewal-playwright/Scripts/python.exe
+
+Step D - PC PowerShell tab in the repo folder: start the PC dashboard with the production create path open (no -RemoteStart). Then sign in at http://127.0.0.1:8012/login in the automation Chrome window (you type your own sign-in; never paste it to Claude) and open the CO-0895 page from the queue.
+
+    powershell -ExecutionPolicy Bypass -File tools/start_attended_dashboard.ps1 -ProductionSessions -PythonPath .venv-renewal-playwright/Scripts/python.exe
+
+
+# Release r45 to the VM (main 8d4f6bc: identity clone check also uses the route's tenant name) - 3 steps, each ONLY after the owner's go (PC tab, PowerShell; 2026-12-10)
+
+Pentera VPN on. NEW PC PowerShell tab. `workato` password (and the sudo password where sudo appears), typed by you; never paste them to Claude.
+Archive: surface-onboarding-r45-8d4f6bc.tar.gz, SHA-256 C71CA7E292A01F3AAF4287DE6BA3AC1F5D92C466F45869D1451F8BF166662310, 1,918,440 bytes, 485 members, unpacked 7,703,717 (cap 8 MiB), LF only, checker passed. docs/ and diagrams/ are left out.
+
+## Step 1 - PC: upload the archive, its checksum and the two scripts (two password prompts)
+
+    ssh workato@172.26.37.20 'mkdir -p /tmp/r45-upload'
+    scp "C:/Users/Milton Stevenson/.surface-onboarding/releases/surface-onboarding-r45-8d4f6bc.tar.gz" "C:/Users/Milton Stevenson/.surface-onboarding/releases/surface-onboarding-r45-8d4f6bc.tar.gz.sha256" "C:/Users/Milton Stevenson/Documents/Surface/Workato/integration/deployment/vm_pilot/_step36a_vm_stage_r45.sh" "C:/Users/Milton Stevenson/Documents/Surface/Workato/integration/deployment/vm_pilot/_step36b_vm_activate_r45.sh" workato@172.26.37.20:/tmp/r45-upload/
+
+Expect four "100%" lines.
+
+## Step 2 - PC (runs on the VM): stage r45 and run its tests; NOTHING is activated
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r45-upload/_step36a_vm_stage_r45.sh"
+
+Expect: checksum OK, "no absolute or .. paths", CR check "none", the suite ending "OK (skipped=...)", both guards passing, and "app" still -> app-r44-staged-20261210. Paste the output to Claude before step 3.
+
+## Step 3 - PC (runs on the VM): activate r45 (restarts only the dashboard)
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r45-upload/_step36b_vm_activate_r45.sh"
+
+Expect: app -> app-r45-staged-20261210, dashboard active, GET / -> 200, POST / -> 403/405, direct dashboard -> 4xx.
+Rollback (back to r44, any time):
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r45-upload/_step36b_vm_activate_r45.sh rollback"
+
+
 # Release r44 to the VM (main bb93108: CE term of a co-termed upsell deal) - 3 steps, each ONLY after the owner's go (PC tab, PowerShell; 2026-12-10)
 
 Pentera VPN on. NEW PC PowerShell tab. `workato` password (and the sudo password where sudo appears), typed by you; never paste them to Claude.
