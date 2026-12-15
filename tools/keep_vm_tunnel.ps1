@@ -40,7 +40,7 @@ $sshErrFile = Join-Path $logDir ('vm-tunnel-ssh-{0}.err' -f $PID)
 
 function Write-TunnelLog([string]$Message) {
     try {
-        $line = '{0:u} {1}' -f (Get-Date), $Message
+        $line = '{0:yyyy-MM-dd HH:mm:sszzz} {1}' -f (Get-Date), $Message
         Add-Content -LiteralPath $LogFile -Value $line -ErrorAction Stop
         if ((Get-Item -LiteralPath $LogFile).Length -gt 512KB) {
             Move-Item -LiteralPath $LogFile -Destination ($LogFile + '.1') -Force -ErrorAction Stop
@@ -133,7 +133,7 @@ try {
                 if (-not $up -and (Get-PortOwner) -eq $ssh.Id) {
                     $up = $true
                     if ($downSince) {
-                        Write-TunnelLog ("tunnel up (ssh PID {0}); the VM had been unreachable since {1:u} ({2} failed attempts)" -f $ssh.Id, $downSince, $failedAttempts)
+                        Write-TunnelLog ("tunnel up (ssh PID {0}); the VM had been unreachable since {1:yyyy-MM-dd HH:mm:sszzz} ({2} failed attempts)" -f $ssh.Id, $downSince, $failedAttempts)
                     } else {
                         Write-TunnelLog "tunnel up (ssh PID $($ssh.Id))"
                     }
@@ -161,10 +161,10 @@ try {
                     Write-TunnelLog "tunnel ended (exit $code) after ${ranFor}s: $reason; retrying with back-off up to ${MaxDelaySeconds}s"
                 } elseif ($reason -ne $lastReason) {
                     $lastReport = $now
-                    Write-TunnelLog ("still no tunnel (exit {0}): {1} (unreachable since {2:u}, {3} failed attempts)" -f $code, $reason, $downSince, $failedAttempts)
+                    Write-TunnelLog ("still no tunnel (exit {0}): {1} (unreachable since {2:yyyy-MM-dd HH:mm:sszzz}, {3} failed attempts)" -f $code, $reason, $downSince, $failedAttempts)
                 } elseif (($now - $lastReport).TotalMinutes -ge $UnreachableReportMinutes) {
                     $lastReport = $now
-                    Write-TunnelLog ("VM unreachable since {0:u} ({1} failed attempts, last: {2}, exit {3})" -f $downSince, $failedAttempts, $reason, $code)
+                    Write-TunnelLog ("VM unreachable since {0:yyyy-MM-dd HH:mm:sszzz} ({1} failed attempts, last: {2}, exit {3})" -f $downSince, $failedAttempts, $reason, $code)
                 }
                 $lastReason = $reason
                 $delay = [Math]::Min($delay * 2, $MaxDelaySeconds)

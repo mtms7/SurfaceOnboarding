@@ -35,7 +35,7 @@ $launcher = Join-Path $PSScriptRoot 'start_attended_dashboard.ps1'
 
 function Write-WatchdogLog([string]$Message) {
     try {
-        $line = '{0:u} {1}' -f (Get-Date), $Message
+        $line = '{0:yyyy-MM-dd HH:mm:sszzz} {1}' -f (Get-Date), $Message
         Add-Content -LiteralPath $LogFile -Value $line -ErrorAction Stop
         if ((Get-Item -LiteralPath $LogFile).Length -gt 512KB) {
             Move-Item -LiteralPath $LogFile -Destination ($LogFile + '.1') -Force -ErrorAction Stop
@@ -103,7 +103,7 @@ try {
                         # It died soon after a start of ours: treat it as a failed start (back-off), not a healthy restart.
                         $backoffMinutes = [Math]::Min([Math]::Max($backoffMinutes * 2, 1), 30)
                         $nextStartAfter = (Get-Date).AddMinutes($backoffMinutes)
-                        Write-WatchdogLog "it ran less than 10 minutes after the last start: next start not before $('{0:u}' -f $nextStartAfter)"
+                        Write-WatchdogLog "it ran less than 10 minutes after the last start: next start not before $('{0:yyyy-MM-dd HH:mm:sszzz}' -f $nextStartAfter)"
                     }
                     $upPid = $null
                 }
@@ -136,7 +136,7 @@ try {
                     } else {
                         $backoffMinutes = [Math]::Min([Math]::Max($backoffMinutes * 2, 1), 30)
                         $nextStartAfter = (Get-Date).AddMinutes($backoffMinutes)
-                        Write-WatchdogLog "start did not bring up a listener: next try not before $('{0:u}' -f $nextStartAfter)"
+                        Write-WatchdogLog "start did not bring up a listener: next try not before $('{0:yyyy-MM-dd HH:mm:sszzz}' -f $nextStartAfter)"
                     }
                 }
             }
