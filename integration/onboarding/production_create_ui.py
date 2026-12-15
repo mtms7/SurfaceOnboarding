@@ -581,7 +581,7 @@ def _early_text(route: Any) -> str:
 
 RENEWAL_FORM_TEXT = ("The CO is Approved in Salesforce. One click finds the ONE existing tenant (name and primary domain) in "
                      "BackOffice production (SSO and MFA in the app.pentera.io window), changes only the Scanning interval and "
-                     "the Expiration date by one Edit Account, reads it back, then writes the Account ID and UUID to Salesforce "
+                     "the Expiration date by one Edit Account, reads it back, then writes the Surface Account ID to Salesforce "
                      "and moves the stage to User Created. There is no retry.")
 
 

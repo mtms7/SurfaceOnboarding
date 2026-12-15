@@ -1,8 +1,19 @@
+# Restart the PC dashboard (2026-12-15) - PC tab, PowerShell, in the repo folder; ONLY after your go and when no create or renewal is running
+
+Picks up two local fixes: Surface renewals (CO-0897) now appear under "Ready to onboard" on the main list, and the Case 3 operator-menu close fix (written after the 2026-12-14 restart).
+
+    powershell -ExecutionPolicy Bypass -File tools/start_attended_dashboard.ps1 -Restart -ProductionSessions -PythonPath .venv-renewal-playwright/Scripts/python.exe
+
+Expect "Dashboard is ready". Then sign in (SSO) in the automation window and open the main list, tab "Ready to onboard": CO-0897 should be listed with "Surface renewal · one Edit Account". If it shows under "Blocked" instead, open its check chip and tell Claude the reason (for example "Not in production" or "Clone stale").
+
+
 # Unattended dashboards, no windows (2026-12-14) - PC tab, PowerShell, in the repo folder; each step ONLY after your go
 
 What changed (local files, nothing committed): tools/keep_vm_tunnel.ps1 (the loop no longer dies on ssh's stderr; logs exit code + reason, backs off, one "VM unreachable since ..." line per hour), tools/register_vm_tunnel_task.ps1 (task runs through conhost --headless = no window), NEW tools/keep_attended_dashboard.ps1 + tools/register_attended_dashboard_task.ps1 (PC dashboard watchdog, same hidden launcher).
 The VM 172.26.37.20 itself is still down (IT): these steps do not fix that; the tunnel connects by itself once the VM answers.
 Do NOT run these while a production create is running. None of them stops the running PC dashboard.
+
+DONE 2026-12-15 10:09 local (owner's go "Go, Production"): steps 1 and 2 applied and checked. Both tasks Running via conhost --headless, no windows; watchdog found the dashboard on 8012 (PID 44852) and left it alone. A manual `start_attended_dashboard.ps1 -Restart` still works with the watchdog registered (it waits while a dashboard python is alive).
 
 ## Step 1 - PC: re-register the VM tunnel task with the hidden launcher (replaces SurfaceOnboarding-VmTunnel; no password)
 

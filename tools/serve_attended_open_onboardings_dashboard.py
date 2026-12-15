@@ -8320,6 +8320,30 @@ def _queue_done_at(reference: str, record: Mapping[str, Any] | None) -> str:
     return modified if isinstance(modified, str) and _SF_DATETIME.fullmatch(modified) else ""
 
 
+def _renewal_queue_flags(row: Mapping[str, Any], check: Mapping[str, Any] | None, approval: Mapping[str, Any],
+                         renewed: bool, ref: str) -> dict[str, bool]:
+    """The production list tabs of a Surface renewal (owner report 2026-12-15, CO-0897: an approved, expired renewal showed
+    "Renew in production" on its CO page but was in no tab of the list).
+
+    It mirrors the CO page's renewal gate: Approved in Salesforce and no renewal edit recorded yet. The clone check must
+    find the tenant (``tenant_found`` / ``onboarded``); any other check (missing tenant, stale or unavailable clone) is
+    Blocked. A renewal edit that reached Confirm without a verified result is Blocked too (the CO page shows it, the button
+    never shows again). Done: the tenant's licence already reaches the term end, or a verified / already-current edit.
+    An expired licence changes nothing here: the renewal is what extends it. Display only, never a gate.
+    """
+    try:
+        last = surface_renewal_followup.last(production_records_parent(), ref, surface_renewal.STEP)
+        attempted = surface_renewal_followup.edit_attempted(production_records_parent(), ref)
+    except Exception:  # noqa: BLE001 - an unreadable follow-up log is never "ready" (fail closed)
+        last, attempted = None, True
+    created = renewed or last in (surface_renewal.VERIFIED, surface_renewal.ALREADY_CURRENT)
+    found = bool(check) and check.get("code") in ("tenant_found", "onboarded") and not check.get("blocked")
+    blocked = not created and (not found or attempted)
+    return {"blocked": blocked,
+            "ready": (not created and not blocked and row.get("Onboarding_Approval_Status__c") == "Approved"),
+            "approved": approval.get("state") == "valid", "created": created}
+
+
 def _queue_check_group(item: Mapping[str, Any], done: bool) -> str:
     """blocked / undecided / clear / onboarded: the check-result group the queue sorts and filters by."""
     check = item.get("check") or {}
@@ -8391,11 +8415,16 @@ def render_onboard_queue(flt: str = "", sort: str = "", direction: str = "", fil
         hand_entered = hand_entered_onboarded(check, row.get("Onboarding_Stage__c")) or unverified
         created = (create["code"] in production_views.CREATED_OUTCOMES or bool(check and check["code"] == "onboarded")
                    or hand_entered or renewed)
+        flags = {"blocked": supported and bool(check and check["blocked"]) and not hand_entered,
+                 "ready": supported and bool(check) and not check["blocked"] and not created,
+                 "approved": supported and approval["state"] == "valid", "created": created}
+        renewal_route = create_ui._row_route(row) == production_approval.SURFACE_RENEWAL_ROUTE
+        if renewal_route:
+            flags = _renewal_queue_flags(row, check, approval, renewed, ref)
+            created = flags["created"]
         items.append({"row": row, "ref": ref, "supported": supported, "check": check, "approval": approval, "create": create,
                       "hand_entered": hand_entered, "unverified": unverified, "coverage": coverage,
-                      "flags": {"blocked": supported and bool(check and check["blocked"]) and not hand_entered,
-                                "ready": supported and bool(check) and not check["blocked"] and not created,
-                                "approved": supported and approval["state"] == "valid", "created": created}})
+                      "renewal": renewal_route, "flags": flags})
     flt = flt if flt in {key for key, _label in PROD_FILTERS} else ""
     sort = sort if sort in PROD_SORTS else PROD_TAB_DEFAULT_SORT[flt]
     if direction not in ("asc", "desc"):
@@ -8419,7 +8448,7 @@ def render_onboard_queue(flt: str = "", sort: str = "", direction: str = "", fil
     back_view = safe_back(link())
 
     def _eligible(item: dict[str, Any]) -> bool:
-        return (item["supported"] and item["row"].get("Onboarding_Approval_Status__c") == "Approved"
+        return ((item["supported"] or item["renewal"]) and item["row"].get("Onboarding_Approval_Status__c") == "Approved"
                 and not item["flags"]["created"] and not item["flags"]["blocked"] and bool(start_of(item)))
 
     candidates = sorted((item for item in items if _eligible(item)), key=lambda item: (start_of(item), item["ref"]))
@@ -8494,8 +8523,8 @@ def render_onboard_queue(flt: str = "", sort: str = "", direction: str = "", fil
                 + ("; scanning " + coverage["scanning_interval"].title() if coverage["scanning_interval"] else "")
                 + ".") + "</span>")
         done = (created_here or bool(check and check["code"] == "onboarded") or item["hand_entered"]
-                or bool(coverage and coverage["state"] == "renewed"))
-        linked = item["supported"] or onboarding.startswith("<a ")
+                or bool(coverage and coverage["state"] == "renewed") or (item["renewal"] and item["flags"]["created"]))
+        linked =item["supported"] or onboarding.startswith("<a ")
         record = (records.get("by_co") or {}).get(ref) if isinstance(records, dict) else None
         item["done"] = done
         item["done_at"] = _queue_done_at(ref, record if created_here else None) if done else ""

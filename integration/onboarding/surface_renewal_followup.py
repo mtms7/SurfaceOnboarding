@@ -3,8 +3,9 @@
 A renewal CO carries no Surface IDs. Once the one Edit Account is read back as verified (``production_surface_renewal``), the
 runner writes, on ONE Customer_Onboarding__c, in this order:
 
-1. the empty ``Surface_Account_ID__c`` / ``Account_UUID__c`` from the verified row (``salesforce_case3_ids_writeback`` plan on the
-   ``surface_renewal`` route; a different existing value is a conflict, nothing is overwritten);
+1. the empty ``Surface_Account_ID__c`` from the verified row (``salesforce_case3_ids_writeback`` plan on the ``surface_renewal``
+   route; a different existing value is a conflict, nothing is overwritten). ``Account_UUID__c`` is not written: a Surface renewal
+   needs only the Surface Account ID (owner 2026-12-15, CO-0897);
 2. ``Request Approved -> User Created`` (a renewal keeps its users: owner 2026-11-03), only after (1) read back as verified.
 
 Every write: fresh read, a plan, an intent line on disk BEFORE the write, ONE fixed-argv write, read-after-write, a result line.
@@ -100,8 +101,7 @@ def _write_ids(parent: Path, reference: str, verified: Mapping[str, Any], now: d
         argv = ids_wb.update_argv(plan, row.get("Id"), target_org)
     except ValueError:
         return "write_blocked"
-    detail = {"fields": ",".join(sorted(plan.values)), "id_tail": str(verified["account_id"])[-4:],
-              "uuid_tail": str(verified["account_uuid"])[-4:]}
+    detail = {"fields": ",".join(sorted(plan.values)), "id_tail": str(verified["account_id"])[-4:]}
     try:
         record(parent, reference, "ids", "write_started", now, detail)
     except Exception:
@@ -112,7 +112,7 @@ def _write_ids(parent: Path, reference: str, verified: Mapping[str, Any], now: d
     elif accepted is not True:
         outcome = "write_uncertain"
     else:
-        outcome = ("written_verified" if ids_wb.verify_after_write(_read(read_row), verified) == "verified"
+        outcome = ("written_verified" if ids_wb.verify_after_write(_read(read_row), verified, ids_wb.SURFACE_RENEWAL_ROUTE) == "verified"
                    else "write_uncertain")
     try:
         record(parent, reference, "ids", outcome, now, detail)
@@ -159,7 +159,7 @@ PROGRESS_STEPS = (
     "Signing in to BackOffice and finding the tenant (sign in with SSO + MFA in the app.pentera.io window)",
     "Editing the tenant in BackOffice (Scanning interval and Expiration date, one Confirm)",
     "Reading the tenant back",
-    "Writing the Account ID and UUID to Salesforce",
+    "Writing the Surface Account ID to Salesforce",
     "Moving the Salesforce stage to User Created",
 )
 
@@ -249,7 +249,7 @@ def card_html(parent: Path, co: str) -> str:
         parts.append("The renewal edit stopped (" + edit + ")." + (
             " Confirm was clicked: check the tenant in BackOffice; it is not repeated automatically."
             if edit in renewal.WRITE_OUTCOMES else " Nothing was saved in BackOffice."))
-    for step, value, label in (("ids", ids, "Account ID and UUID"), ("stage", stage, "stage User Created")):
+    for step, value, label in (("ids", ids, "Surface Account ID"), ("stage", stage, "stage User Created")):
         if value == "written_verified":
             parts.append("Salesforce: " + label + " written and read back.")
         elif value in ("write_started", "write_uncertain"):

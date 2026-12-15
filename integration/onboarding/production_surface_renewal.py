@@ -10,7 +10,7 @@ ONLY two values on the existing production tenant, by one Edit Account:
 Everything else stays: start date, domains, operators, licence counts (a difference with the licensed counts is shown, never
 applied: owner 2026-11-03), Leaked Credentials, toggles, primary user. A renewal CO carries no Surface IDs (CO-0829 had none), so
 the tenant is the ONE row whose name and primary domain equal the CO's; the guard then allows one edit for that row's id only.
-After a verified edit the dashboard writes that row's Account ID and UUID to the CO and moves the stage to User Created
+After a verified edit the dashboard writes that row's Surface Account ID (only: owner 2026-12-15) to the CO and moves the stage to User Created
 (``surface_renewal_followup``).
 
 This module holds the pure rules: the intended values, the row checks before and after the edit and the result codes. It reads

@@ -22,6 +22,9 @@ CASE3_TYPE = "New Product Onboarding"
 # The same two-field write after a verified production Surface renewal edit (owner 2026-11-03, CO-0829: a renewal CO has no IDs).
 SURFACE_RENEWAL_ROUTE = "surface_renewal"
 ROUTE_PAIRS = {CASE3_ROUTE: (CASE3_PRODUCT, CASE3_TYPE), SURFACE_RENEWAL_ROUTE: ("Surface", "Renewal of Existing Product")}
+# The fields each route writes and verifies. Owner decision 2026-12-15 (CO-0897): a Surface renewal CO needs only the Surface
+# Account ID; its Account UUID is left as it is (never written, never compared).
+ROUTE_FIELDS = {CASE3_ROUTE: (ID_FIELD, UUID_FIELD), SURFACE_RENEWAL_ROUTE: (ID_FIELD,)}
 
 _UUID = re.compile(r"[0-9a-f]{32}")
 _ID = re.compile(r"[0-9a-f]{24}")
@@ -57,15 +60,16 @@ def plan(environment: Any, route: Any, co_row: Any, verified: Any, source_revisi
         return _blocked("route_not_surface_renewal" if route == SURFACE_RENEWAL_ROUTE else "route_not_case3_new")
     if not isinstance(verified, Mapping):
         return _blocked("tenant_not_verified")
+    fields = ROUTE_FIELDS[route]
     account_id, uuid = _norm(verified.get("account_id"), _ID), _norm(verified.get("account_uuid"), _UUID)
-    if account_id is None or uuid is None:
+    if account_id is None or (uuid is None and UUID_FIELD in fields):
         return _blocked("tenant_ids_invalid")
     if (not isinstance(source_revision_now, str) or not source_revision_now
             or source_revision_now != source_revision_at_approval):
         return _blocked("revision_changed")
     if explicit_go is not True:
         return _blocked("explicit_go_missing")
-    wanted = {ID_FIELD: (account_id, _ID), UUID_FIELD: (uuid, _UUID)}
+    wanted = {name: pair for name, pair in ((ID_FIELD, (account_id, _ID)), (UUID_FIELD, (uuid, _UUID))) if name in fields}
     write: dict[str, str] = {}
     conflict = False
     for name, (value, _pattern) in wanted.items():
@@ -104,11 +108,14 @@ def update_argv(write_plan: Any, co_salesforce_id: Any, target_org: Any) -> list
             "--values", " ".join(pairs), "--target-org", target_org]
 
 
-def verify_after_write(row_after: Any, verified: Any) -> str:
-    """"verified", "mismatch" or "unreadable" for the CO row re-read after the write (both fields must equal the tenant's)."""
-    if not isinstance(verified, Mapping) or not isinstance(row_after, Mapping):
+def verify_after_write(row_after: Any, verified: Any, route: str = CASE3_ROUTE) -> str:
+    """"verified", "mismatch" or "unreadable" for the CO row re-read after the write (every field of the route must equal the
+    tenant's: both for Case 3, the Surface Account ID only for a Surface renewal)."""
+    if not isinstance(verified, Mapping) or not isinstance(row_after, Mapping) or route not in ROUTE_FIELDS:
         return "unreadable"
-    expected = {ID_FIELD: _norm(verified.get("account_id"), _ID), UUID_FIELD: _norm(verified.get("account_uuid"), _UUID)}
+    expected = {name: value for name, value in ((ID_FIELD, _norm(verified.get("account_id"), _ID)),
+                                                (UUID_FIELD, _norm(verified.get("account_uuid"), _UUID)))
+                if name in ROUTE_FIELDS[route]}
     if None in expected.values():
         return "unreadable"
     for name, want in expected.items():

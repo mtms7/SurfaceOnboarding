@@ -187,12 +187,46 @@ class GuardTests(unittest.TestCase):
 
 
 class IdsPlanTests(unittest.TestCase):
-    def test_surface_renewal_route_plans_both_fields(self):
+    def test_surface_renewal_route_plans_the_surface_account_id_only(self):
+        # owner 2026-12-15 (CO-0897): a Surface renewal needs only the Surface Account ID
         row = dict(CO_ROW, Surface_Account_ID__c=None, Account_UUID__c=None)
         plan = ids_wb.plan("production", ids_wb.SURFACE_RENEWAL_ROUTE, row,
                            {"account_id": ACCOUNT_ID, "account_uuid": ACCOUNT_UUID}, "r", "r", True)
         self.assertEqual(plan.status, "ready_to_write")
+        self.assertEqual(dict(plan.values), {ids_wb.ID_FIELD: ACCOUNT_ID})
+        argv = ids_wb.update_argv(plan, "a0X000000000001AAA", "surface-onboarding")
+        self.assertEqual(argv[argv.index("--values") + 1], ids_wb.ID_FIELD + "=" + ACCOUNT_ID)
+
+    def test_surface_renewal_ignores_the_account_uuid_field(self):
+        verified = {"account_id": ACCOUNT_ID, "account_uuid": ACCOUNT_UUID}
+        no_uuid_read = dict(CO_ROW, Surface_Account_ID__c=None)  # the UUID field need not even be read
+        self.assertEqual(ids_wb.plan("production", ids_wb.SURFACE_RENEWAL_ROUTE, no_uuid_read, verified, "r", "r", True).status,
+                         "ready_to_write")
+        other_uuid = dict(CO_ROW, Surface_Account_ID__c=ACCOUNT_ID, Account_UUID__c="c" * 32)  # never compared, never overwritten
+        self.assertEqual(ids_wb.plan("production", ids_wb.SURFACE_RENEWAL_ROUTE, other_uuid, verified, "r", "r", True).status,
+                         "already_present")
+        no_uuid = {"account_id": ACCOUNT_ID, "account_uuid": None}
+        self.assertEqual(ids_wb.plan("production", ids_wb.SURFACE_RENEWAL_ROUTE, no_uuid_read, no_uuid, "r", "r", True).status,
+                         "ready_to_write")
+        self.assertEqual(ids_wb.plan("production", ids_wb.SURFACE_RENEWAL_ROUTE, no_uuid_read, {"account_id": "x"}, "r", "r",
+                                     True).reason, "tenant_ids_invalid")
+        self.assertEqual(ids_wb.verify_after_write(dict(Surface_Account_ID__c=ACCOUNT_ID), verified,
+                                                   ids_wb.SURFACE_RENEWAL_ROUTE), "verified")
+        self.assertEqual(ids_wb.verify_after_write(dict(Surface_Account_ID__c="c" * 24), verified,
+                                                   ids_wb.SURFACE_RENEWAL_ROUTE), "mismatch")
+        self.assertEqual(ids_wb.verify_after_write(dict(Surface_Account_ID__c=ACCOUNT_ID), verified, "other"), "unreadable")
+
+    def test_case3_still_plans_and_verifies_both_fields(self):
+        verified = {"account_id": ACCOUNT_ID, "account_uuid": ACCOUNT_UUID}
+        case3_row = dict(CO_ROW, Onboarding_Product__c="Surface & Credential Exposure",
+                         Onboarding_Type__c="New Product Onboarding", Surface_Account_ID__c=None, Account_UUID__c=None)
+        plan = ids_wb.plan("production", ids_wb.CASE3_ROUTE, case3_row, verified, "r", "r", True)
         self.assertEqual(set(plan.values), {ids_wb.ID_FIELD, ids_wb.UUID_FIELD})
+        self.assertEqual(ids_wb.plan("production", ids_wb.CASE3_ROUTE, case3_row, {"account_id": ACCOUNT_ID}, "r", "r",
+                                     True).reason, "tenant_ids_invalid")
+        self.assertEqual(ids_wb.verify_after_write(dict(Surface_Account_ID__c=ACCOUNT_ID), verified), "unreadable")
+        self.assertEqual(ids_wb.verify_after_write(dict(Surface_Account_ID__c=ACCOUNT_ID, Account_UUID__c=ACCOUNT_UUID),
+                                                   verified), "verified")
 
     def test_route_pairs_stay_exact(self):
         verified = {"account_id": ACCOUNT_ID, "account_uuid": ACCOUNT_UUID}
@@ -240,6 +274,9 @@ class FollowupTests(unittest.TestCase):
         self.assertEqual(self.follow(), {"ids": "written_verified", "stage": "written_verified"})
         self.assertEqual(self.row["Onboarding_Stage__c"], "User Created")
         self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.row["Surface_Account_ID__c"], ACCOUNT_ID)
+        self.assertIsNone(self.row["Account_UUID__c"])  # owner 2026-12-15: a Surface renewal writes the Surface Account ID only
+        self.assertNotIn("Account_UUID__c", self.calls[0][self.calls[0].index("--values") + 1])
         text = json.dumps(self.lines())
         self.assertNotIn(ACCOUNT_ID, text)
         self.assertNotIn(ACCOUNT_UUID, text)
