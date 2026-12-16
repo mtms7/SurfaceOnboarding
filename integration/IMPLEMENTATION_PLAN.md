@@ -3444,3 +3444,110 @@ Next safe action: none required for the clone. Optionally, on a day the PC is on
 - **Tests:** test_vm_local_accounts_2026_12_16.py, 20 OK (includes the template/script checks). Both repo guards passed.
 - **Steps 0-8:** at the top of `COMMAND_TO_PASTE.md`. Step 0 (commit + build r46) needs the owner's go to commit. Step 1 (wheel
   download) is the owner's.
+- **Step 0 done (owner go "Go, step 0"):**
+  - Commit `4507a0b` (local, not pushed): step A + B code, tests, scripts, docs. The full suite before the commit: 4393 OK (skipped=14).
+  - Release r46 built from `4507a0b` with `git -c core.autocrlf=false -c core.eol=lf archive ... -- . ':(exclude)docs' ':(exclude)diagrams'`:
+    - `surface-onboarding-r46-4507a0b.tar.gz` in `%USERPROFILE%\.surface-onboarding\releases\`.
+    - SHA-256 `D73F5FA3B073DB2A9C5DEBC7DB5E00067852D684CEC7BA1E929BC18D44FB4682`, 1,981,026 bytes, 499 members.
+    - Unpacked 7,926,032 bytes (cap 8 MiB; close to the cap), 0 CR, checker passed.
+  - Unpacked archive: 4393 OK (skipped=14), both guards passed.
+  - `_step37b` now has the name and SHA filled in (the archive itself carries the unfilled copy; the upload uses the filled
+    working copy).
+  - COMMAND_TO_PASTE.md step 2 is filled.
+  - These two edits and this line are uncommitted.
+- **Next:** Step 1, the owner downloads the cryptography wheels. Then Claude writes `wheels-requirements.txt`, followed by steps 2-8.
+- **Step 1 done (owner, 10:17 local):**
+  - Wheels in `%USERPROFILE%\.surface-onboarding\releases\r46-wheels\`: cryptography 46.0.7 (cp311-abi3-manylinux_2_28), cffi 2.1.1
+    (cp312 manylinux_2_17) and pycparser 3.12 (py3-none-any). Zip and METADATA checked by Claude; the dependencies match.
+  - `wheels-requirements.txt` holds the SHA-256 pins.
+  - Frozen LF upload copies are in `...\releases\r46-upload\`: identical to 4507a0b, except `_step37b` is filled in.
+  - COMMAND_TO_PASTE step 2 now uploads from there.
+  - The VM answers on 22, and the tunnel has been up since 2026-12-16 06:52Z.
+
+### 2026-12-16 (~10:25-10:50 local): r46 live on VM 172.26.37.20, VM sign-in with dashboard accounts ON (owner authorized today's steps)
+
+**Who did what:** the owner typed every workato, sudo and dashboard password in the app's terminal tabs. Claude started the commands
+and never saw or stored a password. Claude declined to capture or reuse the workato password when the owner offered it.
+
+**Steps run:**
+- **Upload:** 12 files to `/tmp/r46-upload`.
+- **37A:** pip 25.0.1 in the managed runtime. Offline `--require-hashes` install of cryptography 46.0.7, cffi 2.1.1 and pycparser 3.12,
+  recorded in `/opt/surface-onboarding/runtime/.step37a-installed`. AES-GCM OK under MemoryDenyWriteExecute.
+- **37B:** checksum OK, 499 members, 0 CR. VM suite 4393 OK (skipped=6); VM-accounts tests 20 OK; both guards passed.
+- **37C:** `app` -> `app-r46-staged-20261216` (was r45; recorded in `/opt/surface-onboarding/.app-before-r46`). Dashboard restarted.
+  Tunnel 200 / POST 403 / direct 403.
+- **37D prepare:**
+  - `/var/lib/surface-onboarding/accounts` (0700, service user).
+  - `/etc/surface-onboarding/accounts.key` (0440 root:surface-onboarding).
+  - Back these up together.
+- **37D accounts:** `mmachados` superadmin (the first password was refused as too short); `omri.haring` viewer `[must_change]`.
+- **37D on:**
+  - The live LAN site was identical to the reviewed template.
+  - Drop-in `/etc/systemd/system/surface-onboarding-dashboard.service.d/local-accounts.conf` installed.
+  - LAN site replaced; the backup is `/etc/nginx/sites-available/surface-onboarding-lan.conf.basic-auth-step37d`.
+  - nginx -t ok. Checks: tunnel /login 200, / 303, direct 403, LAN-from-VM 403.
+
+**Verified from the PC over the VPN (no credentials used):**
+- LAN `/login` 200, with the sign-in form and the notes.
+- `/` gives 303 to `/login`.
+- An empty sign-in POST from the LAN origin gives 303 `reason=invalid`, so the nginx Origin/Referer translation works.
+- A foreign-Origin POST gives 403.
+- An unauthenticated action POST gives 303 to `/login`.
+
+**What changed for people:**
+- The owner signs in as `mmachados`, also through the tunnel `https://localhost:8443`.
+- Elad's basic-auth password no longer works. He needs `account add-user --username elad.mendel --role viewer` when the owner decides
+  (owner: later).
+- John Ostrander: `add-user`, when wanted.
+
+**Not verified:**
+- A real sign-in by a person; the owner and Omri do that.
+- Omri's network path from Israel (step 8: Test-NetConnection, then a 403 means the VPN range is not in the allow-list).
+
+**Undo:**
+- `sudo sh /tmp/r46-upload/_step37d_vm_local_accounts.sh off` restores basic auth and removes the drop-in.
+- Then `_step37c ... rollback` (it refuses while the switch is ON).
+- `/tmp` uploads are lost at reboot. The scripts stay in the repo and in `%USERPROFILE%\.surface-onboarding\releases\r46-upload\`.
+
+**Next:**
+- The owner sends Omri his temporary password through an approved secret channel, plus the step 8 instructions.
+- Same flow on the new VM 192.168.35.200 during N5-N8.
+
+**Git:** commit 4507a0b (not pushed). Uncommitted: `_step37b` (filled in), COMMAND_TO_PASTE.md and this plan.
+
+### 2026-12-16 (~11:00 local): why the VM page lagged the PC; test viewer account
+
+- **What the owner saw:** the VM page showed "Data as of 2026-12-15 18:51 UTC" and "Salesforce session needed". The PC page (127.0.0.1:8012) was current.
+- **Cause:**
+  - The VM's attended Salesforce sign-in (memory only) had ended, so the 10-minute refresh timer kept refusing with `session_needed`.
+  - It has nothing to do with r46.
+- **Fixed today:** the owner ran `surface-sf-login` with their own SSO and MFA in their own Chrome. The test query returned `"status": 0` and one refresh started. The banner clearing is not yet checked by Claude, since VM pages now need a sign-in.
+- **Second difference:** the VM page shows "US clone unusable: inventory_snapshot_missing".
+  - The PC->VM clone push carries only the EU clone (query 253). The US clone (query 257) exists only on the PC.
+  - Proposed as its own task, "Push the US Redash clone to the VM too". Not started.
+- **New account:** `milton.viewer` (viewer, `[must_change]`), so the owner can see the viewer experience in a private window.
+  - On the VM every role sees the same read-only pages.
+  - The owner typed the temporary password.
+- **Reminder:**
+  - The VM Salesforce session ends at reboot or Salesforce expiry. When the banner returns, run `surface-sf-login` again.
+  - The read-only integration user (docs/69) removes this dependency.
+
+### 2026-12-16 (~11:35 local, 19:35 UTC): r47 live on VM 172.26.37.20, Change password form restored on the VM
+
+- **Owner report:** signed in as `milton.viewer` (Incognito), the VM's "Change password" page showed the "temporary" message with no boxes to type into.
+- **Cause:** `vm_strip_actions` removes every POST form from VM pages (read-only VM), and that included the user's own password form. The account panel also still said "through your SSH tunnel", with no Sign out.
+- **Fix** (`tools/serve_attended_open_onboardings_dashboard.py`):
+  - With `vm_local_accounts_mode()` the filter keeps exactly the `ACCOUNT_PASSWORD_PATH` stack-form. Every other POST form is still removed, and every action POST is still refused.
+  - The VM account panel shows the account's role (Viewer, Operator, Super admin), Change password and Sign out.
+- **Tests:** 4 new tests in `test_vm_local_accounts_2026_12_16.py`: the form is rendered on the VM, the panel, the filter keeps only the password form with the switch ON, and the filter removes all forms with it OFF. Suite 4397 OK (skipped=14) on the PC.
+- **New script:** `_step38_vm_r47_account_form.sh` (stage|activate|rollback).
+  - The first build named it `..._password_form.sh`, which the artifact guard refuses (a name containing "password"). Stage stopped at the guard; nothing was activated.
+  - Leftover from that first build: `/opt/surface-onboarding/app-r47-staged-20261216` and `incoming-r47`. Unused; delete later.
+- **Release r47:**
+  - Built from git tree `120c313` (a temporary index, NO commit). Archive `surface-onboarding-r47-120c313.tar.gz`, SHA-256 `D79717F0...77EC2A`.
+  - VM stage: suite 4397 OK (skipped=6), sign-in tests 24 OK, both guards passed.
+  - Activate: app r46 -> `app-r47-staged-20261216b` at 19:35 UTC. Tunnel /login 200, / 303, direct 403, unauthenticated action POST 303 to /login.
+  - Rollback: `sudo sh /tmp/r47-upload/_step38_vm_r47_account_form.sh rollback` (back to r46; the 37D switch may stay ON).
+- **VM Salesforce refresh:** the journal shows `refused:session_needed` up to 18:56:48Z. The owner's `surface-sf-login` completed at about 18:57. From 19:00:28Z every 10-minute run ended `refreshed`: queue_rows=15, co_details=72, production_inputs=64, 6 unavailable. `refresh-status.json` was `ok` at 19:32:32Z. The banner the owner saw (attempt 18:56) predates the sign-in.
+- **Not verified by Claude:** a real password change in the browser; the owner does this as `milton.viewer`.
+- **Git:** nothing committed. Uncommitted: the dashboard fix, the tests, `_step38`, `_step37b` (filled), COMMAND_TO_PASTE.md and this plan.

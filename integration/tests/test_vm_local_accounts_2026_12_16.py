@@ -221,6 +221,51 @@ class VmLocalSignInTests(VmLocalAccountsCase):
         self.assertEqual((status, headers.get("Location")), (303, "/login"))
         self.assertTrue(self.store.load_accounts()["accounts"][VIEWER]["must_change"])
 
+    def test_the_password_page_shows_the_form_on_the_vm(self):
+        # Owner report 2026-12-16 (r46): the VM's read-only filter removed the Change password form, so a new user saw
+        # "Choose your own password" with nothing to type into. The form must survive; other POST forms must not.
+        cookie = _session_cookie(self.sign_in(VIEWER, TEMP)[1])
+        status, _, page = self.get(dashboard.ACCOUNT_PASSWORD_PATH, cookie)
+        self.assertEqual(status, 200)
+        self.assertIn("<form method='post' action='" + dashboard.ACCOUNT_PASSWORD_PATH + "' class='stack-form'>", page)
+        for field in ("name='current'", "name='new'", "name='confirm'", "type='password'", "Save password"):
+            self.assertIn(field, page)
+        self.assertNotIn("value=", page.split("class='stack-form'>", 1)[1].split("</form>", 1)[0])
+
+    def test_the_account_panel_offers_change_password_sign_out_and_the_role(self):
+        document = self.store.load_accounts()
+        document["accounts"][VIEWER]["must_change"] = False
+        self.store.save_accounts(document)
+        for name, password, role in ((VIEWER, TEMP, "Viewer"), (SUPER, GOOD, "Super admin")):
+            cookie = _session_cookie(self.sign_in(name, password)[1])
+            page = self.get(dashboard.ACCOUNT_PASSWORD_PATH, cookie)[2]
+            panel = page.split("aria-label='Your account'", 1)[1]
+            self.assertIn("href='" + dashboard.ACCOUNT_PASSWORD_PATH + "'", panel)
+            self.assertIn("<form method='post' action='/logout'>", panel)
+            self.assertIn("<b>" + role + "</b>", panel)
+            self.assertNotIn("through your SSH tunnel", panel)
+
+
+class VmStripKeepsOnlyTheAccountFormTests(unittest.TestCase):
+    PAGE = ("<form method='post' action='/attended/validate'><button>Validate</button></form>"
+            "<form method='post' action='" + dashboard.ACCOUNT_PASSWORD_PATH + "' class='stack-form'>"
+            "<input type='password' name='new'><button type='submit'>Save password</button></form>"
+            "<form method='post' action='" + dashboard.ADMIN_USERS_CHANGE_PATH + "'><button>Add</button></form>")
+
+    def test_with_vm_sign_in_on_only_the_password_form_stays(self):
+        with patch.dict(os.environ, {"SURFACE_ONBOARDING_RUNTIME": "vm", dashboard.VM_LOCAL_ACCOUNTS_ENV: "1",
+                                     dashboard.ACCOUNTS_DIR_ENV: "x"}):
+            html = dashboard.vm_strip_actions(self.PAGE)
+        self.assertIn("name='new'", html)
+        self.assertNotIn("/attended/validate", html)
+        self.assertNotIn(dashboard.ADMIN_USERS_CHANGE_PATH, html)
+
+    def test_with_vm_sign_in_off_every_post_form_still_goes(self):
+        with patch.dict(os.environ, {"SURFACE_ONBOARDING_RUNTIME": "vm", dashboard.VM_LOCAL_ACCOUNTS_ENV: "",
+                                     dashboard.ACCOUNTS_DIR_ENV: "x"}):
+            html = dashboard.vm_strip_actions(self.PAGE)
+        self.assertNotIn("<form", html)
+
 
 @unittest.skipIf(secure_store is None, "cryptography is not installed")
 class AddUserCommandTests(unittest.TestCase):
@@ -347,13 +392,16 @@ class DeploymentArtifactTests(unittest.TestCase):
 
     def test_step_scripts_never_take_a_password_argument_and_refuse_an_unfilled_build(self):
         for name in ("_step37a_vm_python_cryptography.sh", "_step37b_vm_stage_r46.sh", "_step37c_vm_activate_r46.sh",
-                     "_step37d_vm_local_accounts.sh"):
+                     "_step37d_vm_local_accounts.sh", "_step38_vm_r47_account_form.sh"):
             text = (VM_PILOT / name).read_text(encoding="utf-8")
             self.assertNotIn("\r", text, name)
             self.assertNotIn("--password", text, name)
             self.assertTrue(text.startswith("#!/bin/sh\n"), name)
         stage = (VM_PILOT / "_step37b_vm_stage_r46.sh").read_text(encoding="utf-8")
         self.assertIn('case "$NAME$EXPECTED" in *__*)', stage)
+        r47 = (VM_PILOT / "_step38_vm_r47_account_form.sh").read_text(encoding="utf-8")
+        self.assertIn('case "$NAME$EXPECTED" in *__*)', r47)
+        self.assertIn("NAME=__ARCHIVE_NAME__", r47)  # filled only in the uploaded copy, after the build
         crypto = (VM_PILOT / "_step37a_vm_python_cryptography.sh").read_text(encoding="utf-8")
         self.assertIn("--no-index", crypto)
         self.assertIn("--require-hashes", crypto)

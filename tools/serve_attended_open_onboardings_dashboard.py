@@ -5813,7 +5813,17 @@ def _operator_block(active: str = "") -> str:
     operator = _current_operator.get()
     if not operator:
         return ""
-    if vm_mode():
+    if vm_mode() and vm_local_accounts_mode():
+        # Step 37D: VM sign-in with dashboard accounts: the user's role, Change password and Sign out (both are account
+        # POSTs the VM accepts; every onboarding action stays refused).
+        foot = "Read-only copy · published from the desktop"
+        account = local_account(operator) or {}
+        role_text = ROLE_CHIP.get(str(account.get("role") or ""), ("", ""))[1]
+        change = ("<a class='btn' href='" + ACCOUNT_PASSWORD_PATH + "'" + (" aria-current='page'" if active == "account_password"
+                  else "") + ">Change password</a>")
+        actions = ("<div class='acct-actions'>" + change + "<form method='post' action='/logout'><button type='submit'>"
+                   "Sign out</button></form></div>")
+    elif vm_mode():
         foot = "Read-only copy · published from the desktop"
         if os.environ.get(VM_SIGN_OUT_ENV) != "1":
             # The interim tunnel VM has one fixed identity set by nginx and no oauth2-proxy, so /oauth2/sign_out does not exist
@@ -11146,6 +11156,11 @@ def vm_strip_actions(html: str) -> str:
     """
     # The ONE form the VM keeps (owner decision 2026-10-27, docs/62): the owner-only "Start onboarding on my PC" request.
     kept = re.findall(r"<form class='start-form' method='post' action='" + re.escape(REMOTE_START_PATH) + r"'>.*?</form>", html, re.DOTALL)
+    if vm_local_accounts_mode():
+        # Step 37D (owner 2026-12-16): with VM sign-in on, the user's own Change password form stays (it changes only the
+        # signed-in user's hash in the encrypted account store; no onboarding action). Every other POST form still goes.
+        kept += re.findall(r"<form method='post' action='" + re.escape(ACCOUNT_PASSWORD_PATH) + r"' class='stack-form'>.*?</form>",
+                           html, re.DOTALL)
     for index, form in enumerate(kept):
         html = html.replace(form, "\x00REMOTE" + str(index) + "\x00", 1)
     html = _EMPTY_MENU.sub("", _REFRESH_FORM.sub("", _POST_FORM.sub("", html)))

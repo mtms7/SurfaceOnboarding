@@ -15,7 +15,7 @@ The old VM 172.26.37.20 is used here. The new VM (192.168.35.200) gets the same 
 Passwords (workato, sudo, dashboard) are typed by you at the prompts. Never paste them to Claude.
 Labels: [PC] = PowerShell tab in the repo folder; [PC->VM] = typed in the PC tab, runs on the VM.
 
-## Step 0 - [PC] Claude, with your go: commit the step A/B files (you push), then build the r46 archive from that commit
+## Step 0 - [PC] Claude, with your go: commit the step A/B files (you push), then build the r46 archive from that commit - DONE 2026-12-16 (commit 4507a0b, not pushed)
 Claude:
 - builds `surface-onboarding-r46-<commit>.tar.gz` (git archive without docs/diagrams, LF only, SHA-256, check_release_archive);
 - fills the archive name and SHA-256 into `_step37b_vm_stage_r46.sh`;
@@ -26,11 +26,22 @@ Claude:
 Expect "Saved ..." for cryptography, cffi and pycparser. Then tell Claude "wheels done". Claude writes `wheels-requirements.txt`
 (name==version --hash=sha256:...) next to them, so pip on the VM refuses any other file.
 
-## Step 2 - [PC] upload everything to the VM (password prompts for workato)
+## Step 2 - [PC] upload everything to the VM (password prompts for workato; VPN on)
+Everything comes from your releases folder:
+- `r46-wheels/`: 3 wheels and `wheels-requirements.txt` with their SHA-256.
+- the archive and its `.sha256`.
+- `r46-upload/`: the 4 step scripts and the 2 nginx templates. These are LF copies, identical to commit 4507a0b except that
+  `_step37b` has the archive name and SHA filled in.
+
     ssh workato@172.26.37.20 "mkdir -p /tmp/r46-upload/wheels"
-    scp "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-wheels/*.whl" workato@172.26.37.20:/tmp/r46-upload/wheels/
-    scp "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-wheels/wheels-requirements.txt" "C:/Users/Milton Stevenson/.surface-onboarding/releases/__R46_ARCHIVE__" "C:/Users/Milton Stevenson/.surface-onboarding/releases/__R46_ARCHIVE__.sha256" integration/deployment/vm_pilot/_step37a_vm_python_cryptography.sh integration/deployment/vm_pilot/_step37b_vm_stage_r46.sh integration/deployment/vm_pilot/_step37c_vm_activate_r46.sh integration/deployment/vm_pilot/_step37d_vm_local_accounts.sh integration/deployment/vm_pilot/nginx-surface-onboarding-lan.conf.template integration/deployment/vm_pilot/nginx-surface-onboarding-lan-accounts.conf.template workato@172.26.37.20:/tmp/r46-upload/
-(Claude replaces `__R46_ARCHIVE__` after step 0.)
+    scp "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-wheels/cffi-2.1.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl" "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-wheels/cryptography-46.0.7-cp311-abi3-manylinux_2_28_x86_64.whl" "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-wheels/pycparser-3.12-py3-none-any.whl" workato@172.26.37.20:/tmp/r46-upload/wheels/
+    scp "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-wheels/wheels-requirements.txt" "C:/Users/Milton Stevenson/.surface-onboarding/releases/surface-onboarding-r46-4507a0b.tar.gz" "C:/Users/Milton Stevenson/.surface-onboarding/releases/surface-onboarding-r46-4507a0b.tar.gz.sha256" "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-upload/_step37a_vm_python_cryptography.sh" "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-upload/_step37b_vm_stage_r46.sh" "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-upload/_step37c_vm_activate_r46.sh" "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-upload/_step37d_vm_local_accounts.sh" "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-upload/nginx-surface-onboarding-lan.conf.template" "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-upload/nginx-surface-onboarding-lan-accounts.conf.template" workato@172.26.37.20:/tmp/r46-upload/
+
+Expect three "100%" lines (wheels), then nine "100%" lines.
+Archive built in step 0: surface-onboarding-r46-4507a0b.tar.gz, SHA-256 D73F5FA3B073DB2A9C5DEBC7DB5E00067852D684CEC7BA1E929BC18D44FB4682,
+1,981,026 bytes, 499 members, unpacked 7,926,032 (cap 8 MiB), LF only, checker passed.
+Step 1 DONE 2026-12-16 10:17: cryptography 46.0.7, cffi 2.1.1, pycparser 3.12 (Linux x86_64 / Python 3.12; zip and metadata
+checked by Claude). Hashes are in wheels-requirements.txt.
 
 ## Step 3 - [PC->VM] install cryptography into the dashboard's Python (offline, hash-checked)
     ssh -t workato@172.26.37.20 "sudo sh /tmp/r46-upload/_step37a_vm_python_cryptography.sh"
@@ -73,6 +84,20 @@ Then [PC browser on the VPN]: open https://172.26.37.20:8443/ and sign in as mma
 Undo, exact (restores the basic-auth site, removes the drop-in):
 
     ssh -t workato@172.26.37.20 "sudo sh /tmp/r46-upload/_step37d_vm_local_accounts.sh off"
+
+DONE 2026-12-16 ~10:25-10:50 local (owner typed every password; Claude ran the commands in the app's terminal tabs):
+- Step 2: 12 files uploaded.
+- Step 3: cryptography 46.0.7, cffi 2.1.1 and pycparser 3.12 installed; AES-GCM OK under the unit's hardening.
+- Step 4: r46 staged, checksum OK; VM suite 4393 OK (skipped=6); VM-accounts tests 20 OK; both guards passed.
+- Step 5: app -> r46 (was r45); tunnel GET 200, POST 403, direct 403.
+- Step 6: store and key created; mmachados superadmin; omri.haring viewer [must_change].
+- Step 7: ON. Live LAN site identical to the template; nginx -t ok; tunnel /login 200, / 303, direct 403, LAN-from-VM 403.
+- From the PC on the VPN: LAN /login 200, / 303 -> /login, empty sign-in form 303 reason=invalid (the Origin translation works),
+  foreign-Origin form 403.
+
+r47 DONE 2026-12-16 19:35 UTC: VM Change password page keeps its form (r46's read-only filter removed it); account panel
+shows role, Change password, Sign out. Script `_step38_vm_r47_account_form.sh` (stage|activate|rollback), app ->
+app-r47-staged-20261216b. Undo: ssh -t workato@172.26.37.20 "sudo sh /tmp/r47-upload/_step38_vm_r47_account_form.sh rollback"
 
 ## Step 8 - Omri (Israel), after you send him his temporary password through an approved secret channel (not Slack, email or this chat)
 1. On the Pentera VPN, PowerShell: `Test-NetConnection 172.26.37.20 -Port 8443`.

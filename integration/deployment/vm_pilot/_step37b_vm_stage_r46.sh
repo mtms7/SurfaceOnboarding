@@ -9,8 +9,8 @@ set -eu
 [ "$(id -u)" -eq 0 ] || { echo "run as root"; exit 1; }
 OPT=/opt/surface-onboarding
 UP=/tmp/r46-upload
-NAME=__R46_ARCHIVE_NAME__
-EXPECTED=__R46_SHA256__
+NAME=surface-onboarding-r46-4507a0b.tar.gz
+EXPECTED=D73F5FA3B073DB2A9C5DEBC7DB5E00067852D684CEC7BA1E929BC18D44FB4682
 INC=$OPT/incoming-r46
 NEW=$OPT/app-r46-staged-20261216
 RUNAS=surface-onboarding
