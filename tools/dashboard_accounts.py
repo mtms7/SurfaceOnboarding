@@ -1,8 +1,15 @@
 """Setup and checks for the dashboard's local accounts (owner request 2026-11-12, phase 1b).
 
     python tools/dashboard_accounts.py init-superadmin --username mmachados
+    python tools/dashboard_accounts.py add-user --username omri.haring --role viewer
+    python tools/dashboard_accounts.py reset-password --username omri.haring
+    python tools/dashboard_accounts.py disable|enable|remove --username omri.haring
     python tools/dashboard_accounts.py status
     python tools/dashboard_accounts.py verify-audit
+
+add-user and reset-password (2026-12-16, needed on the VM, which has no Users page) ask for a TEMPORARY password twice at a
+hidden prompt; the person must choose their own at the first sign-in. Share the temporary password only through an
+approved secret channel (never chat or e-mail). Every change is written to the encrypted audit log.
 
 init-superadmin asks for the password twice at a hidden prompt (nothing is echoed, logged or stored except a salted
 scrypt hash inside the encrypted store). It refuses when a super admin already exists: there is only ever one.
@@ -69,6 +76,79 @@ def init_superadmin(args: argparse.Namespace, prompt=getpass.getpass) -> int:
     return 1
 
 
+def _shell_user() -> str:
+    try:
+        return "shell:" + getpass.getuser()
+    except (KeyError, OSError):
+        return "shell"
+
+
+def _ask_temporary(name: str, prompt) -> str | None:
+    for attempt in range(3):
+        first = prompt("Temporary password for " + name + " (min 12 characters, hidden; changed at first sign-in): ")
+        second = prompt("Same password again: ")
+        if first != second:
+            print("The two passwords are different. Try again.")
+            continue
+        problem = accounts.password_problem(first, name)
+        if problem:
+            print("Not accepted (" + problem + "). Try again.")
+            continue
+        return first
+    return None
+
+
+def manage_user(args: argparse.Namespace, prompt=getpass.getpass) -> int:
+    """add-user, reset-password, disable, enable, remove: one change, saved atomically and audited."""
+    store = open_store(args)
+    document = store.load_accounts()
+    if accounts.superadmin_name(document) is None:
+        print("refused: create the super admin first (init-superadmin).")
+        return 1
+    try:
+        name = accounts.normalise_username(args.username)
+        if args.command == "add-user":
+            if name in document["accounts"]:
+                raise accounts.AccountError("already_exists")
+            if args.role not in accounts.ASSIGNABLE_ROLES:
+                raise accounts.AccountError("invalid_role")
+        else:
+            # Fail before any prompt: the account must exist and must not be the super admin.
+            account = document["accounts"].get(name)
+            if account is None:
+                raise accounts.AccountError("not_found")
+            if account.get("role") == accounts.ROLE_SUPERADMIN:
+                raise accounts.AccountError("superadmin_protected")
+        if args.command in ("add-user", "reset-password"):
+            temporary = _ask_temporary(name, prompt)
+            if temporary is None:
+                print("refused: no password accepted after 3 tries. Nothing was changed.")
+                return 1
+            if args.command == "add-user":
+                accounts.add_account(document, name, args.role, temporary)
+            else:
+                accounts.reset_password(document, name, temporary)
+        elif args.command in ("disable", "enable"):
+            accounts.set_disabled(document, name, args.command == "disable")
+        else:
+            accounts.remove_account(document, name)
+    except accounts.AccountError as error:
+        print("refused: " + str(error) + ". Nothing was changed.")
+        return 1
+    store.save_accounts(document)
+    action = {"add-user": "add", "reset-password": "reset"}.get(args.command, args.command)
+    store.append_audit("account", _shell_user(), "", action, name,
+                       "saved" + (" role=" + args.role if args.command == "add-user" else ""))
+    if args.command == "add-user":
+        print("Account '" + name + "' (" + args.role + ") created. The temporary password must be changed at the first "
+              "sign-in. Share it only through an approved secret channel.")
+    elif args.command == "reset-password":
+        print("Temporary password set for '" + name + "'; it must be changed at the next sign-in.")
+    else:
+        print("Account '" + name + "': " + args.command + " saved.")
+    return 0
+
+
 def status(args: argparse.Namespace) -> int:
     store = open_store(args)
     rows = accounts.public_view(store.load_accounts())
@@ -96,12 +176,20 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init-superadmin", help="create the one super admin (hidden password prompt)")
     init.add_argument("--username", required=True)
+    add = commands.add_parser("add-user", help="create an operator or viewer (hidden temporary-password prompt)")
+    add.add_argument("--username", required=True)
+    add.add_argument("--role", required=True, choices=accounts.ASSIGNABLE_ROLES)
+    for command, text in (("reset-password", "set a new temporary password (hidden prompt)"),
+                          ("disable", "block sign-in"), ("enable", "allow sign-in again"), ("remove", "delete the account")):
+        commands.add_parser(command, help=text).add_argument("--username", required=True)
     commands.add_parser("status", help="list accounts (never passwords or hashes)")
     commands.add_parser("verify-audit", help="check the encrypted audit log chain")
     args = parser.parse_args(argv)
     try:
         if args.command == "init-superadmin":
             return init_superadmin(args)
+        if args.command in ("add-user", "reset-password", "disable", "enable", "remove"):
+            return manage_user(args)
         if args.command == "status":
             return status(args)
         return verify_audit(args)

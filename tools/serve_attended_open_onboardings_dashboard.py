@@ -11334,6 +11334,30 @@ def local_accounts_mode() -> bool:
     return not vm_mode() and bool(os.environ.get(ACCOUNTS_DIR_ENV, "").strip())
 
 
+# --- VM sign-in with local accounts (owner decision 2026-12-16) ---
+# Every new user (first: a view-only reviewer) gets a dashboard account with a temporary password from the super admin and
+# must choose their own at the first sign-in. On the VM this replaces the proxy identity (nginx basic auth / OneLogin):
+# with the switch on, the X-Forwarded-Email header is ignored and the identity is the local session cookie. Only sign-in,
+# change own password and sign-out are accepted; every other POST stays refused for every role (phase 1 read-only VM).
+# Accounts are created on the VM shell with tools/dashboard_accounts.py (hidden prompt), never on a VM page.
+VM_LOCAL_ACCOUNTS_ENV = "SURFACE_ONBOARDING_VM_LOCAL_ACCOUNTS"
+VM_ACCOUNT_POSTS = frozenset({LOCAL_LOGIN_PATH, ACCOUNT_PASSWORD_PATH, "/logout"})
+
+
+def vm_local_accounts_mode() -> bool:
+    """True only on the VM with SURFACE_ONBOARDING_VM_LOCAL_ACCOUNTS=1 and an accounts folder configured."""
+    return (vm_mode() and os.environ.get(VM_LOCAL_ACCOUNTS_ENV, "").strip() == "1"
+            and bool(os.environ.get(ACCOUNTS_DIR_ENV, "").strip()))
+
+
+def vm_local_role(username: str | None) -> str | None:
+    """The VM role (operator/viewer) of an enabled local account, else None. The VM still refuses every action."""
+    account = local_account(username)
+    if account is None or account.get("disabled"):
+        return None
+    return ROLE_OPERATOR if accounts.may_operate(account.get("role")) else ROLE_VIEWER
+
+
 def _secure_store_module() -> Any:
     # Imported on first use: it needs the `cryptography` package, which a dashboard without local accounts does not.
     from integration.onboarding import secure_store
@@ -11843,9 +11867,13 @@ def page_local_login(reason: str = "") -> str:
             "<label>Username<input type='text' name='username' required maxlength='32' autocomplete='username' autofocus>"
             "</label><label>Password<input type='password' name='password' required maxlength='128' "
             "autocomplete='current-password'></label><button type='submit'>Sign in</button></form>"
-            "<p class='note'>Your dashboard account is created by the super admin. Salesforce is signed in separately on "
-            "the Sessions page when Salesforce work needs it; BackOffice asks for your own account when a run needs it.</p>"
-            "</section>")
+            + ("<p class='note'>Your dashboard account is created by the super admin. The first time, sign in with the "
+               "temporary password you received; you will then choose your own. This dashboard is read-only.</p>"
+               if vm_mode() else
+               "<p class='note'>Your dashboard account is created by the super admin. Salesforce is signed in separately on "
+               "the Sessions page when Salesforce work needs it; BackOffice asks for your own account when a run needs "
+               "it.</p>")
+            + "</section>")
     return _login_shell("Sign in", body)
 
 
@@ -12075,11 +12103,29 @@ class Handler(BaseHTTPRequestHandler):
     vm_email: str | None = None
 
     def _vm_identity(self) -> tuple[str | None, str | None]:
-        """(proxy-asserted e-mail, role) in VM mode; (None, None) when the header is absent, malformed, or untrusted."""
+        """(proxy-asserted e-mail, role) in VM mode; (None, None) when the header is absent, malformed, or untrusted.
+
+        With VM local accounts the identity is the signed-in local account instead (the proxy header is ignored):
+        (None, None) when not signed in, (username, None) when the account was disabled or removed.
+        """
+        if vm_local_accounts_mode():
+            if not self._vm_from_trusted_proxy():
+                return None, None
+            name = dashboard_operator(self.headers.get("Cookie"))
+            return (name, vm_local_role(name)) if name else (None, None)
         email = proxy_identity(self.client_address[0] if self.client_address else None,
                                list(self.headers.get_all(PROXY_IDENTITY_HEADER) or []),
                                list(self.headers.get_all(PROXY_SECRET_HEADER) or []))
         return email, vm_role(email)
+
+    def _vm_from_trusted_proxy(self) -> bool:
+        """VM local accounts keep the nginx gate: loopback peer plus exactly one correct shared-secret header."""
+        peer = self.client_address[0] if self.client_address else None
+        return peer in TRUSTED_PROXY_PEERS and proxy_secret_matches(list(self.headers.get_all(PROXY_SECRET_HEADER) or []))
+
+    def _vm_untrusted_refusal(self) -> None:
+        self._vm_refuse(HTTPStatus.FORBIDDEN, "Sign-in required",
+                        "Open the dashboard through its https address. Nothing was started or recorded.")
 
     def _discard_unread_body(self) -> None:
         """Consume a small unread request body (never parsed) so a refusal is not lost to a connection reset.
@@ -12176,15 +12222,38 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         path = urlsplit(self.path).path
         if vm_mode():
-            # The Salesforce-CLI sign-in does not exist on the VM; identity comes from the proxy header.
+            # The Salesforce-CLI sign-in does not exist on the VM; identity comes from the proxy header, or (2026-12-16,
+            # switch on) from a local dashboard account.
+            local = vm_local_accounts_mode()
+            if local and not self._vm_from_trusted_proxy():
+                self._vm_untrusted_refusal(); return
+            if local and path == "/login":
+                if self._vm_identity()[1] is not None:
+                    self.send_redirect("/"); return
+                reason = parse_qs(urlsplit(self.path).query).get("reason", [""])[0]
+                self.send_page(HTTPStatus.OK, page_local_login(reason if reason in LOCAL_LOGIN_TEXT else ""))
+                return
             email, role = self._vm_identity()
             if email is None or role is None:
+                if local:
+                    if email is not None:
+                        _end_sessions_of(email)
+                    self.send_redirect("/login"); return
                 self._vm_identity_refusal(email); return
             if path == "/login":
                 self._vm_refuse(HTTPStatus.SERVICE_UNAVAILABLE, "Sign-in unavailable",
                                 "Sign-in is handled by the single sign-on proxy on this VM, not by the dashboard."); return
             self.vm_email = email
             _current_operator.set(email)
+            if local:
+                account = local_account(email) or {}
+                if path == ACCOUNT_PASSWORD_PATH:
+                    query = parse_qs(urlsplit(self.path).query)
+                    self.send_page(HTTPStatus.OK, page_account_password(query.get("result", [""])[0],
+                                                                        bool(account.get("must_change"))))
+                    return
+                if account.get("must_change"):
+                    self.send_redirect(ACCOUNT_PASSWORD_PATH); return
         else:
             if path == "/login":
                 self._get_login(); return
@@ -12368,10 +12437,30 @@ class Handler(BaseHTTPRequestHandler):
         with _login_lock:
             _dashboard_sessions[session] = (monotonic() + DASHBOARD_SESSION_SECONDS, name)
         audit("sign_in", name, account.get("role", ""), LOCAL_LOGIN_PATH, "", "ok")
-        if session_statuses(include_runs=False)["salesforce"].state is not SessionState.READY:
+        if not vm_mode() and session_statuses(include_runs=False)["salesforce"].state is not SessionState.READY:
             Thread(target=probe_salesforce_readiness, daemon=True).start()  # Salesforce stays separate: only a check
         self.send_redirect_with_cookies(ACCOUNT_PASSWORD_PATH if account.get("must_change") else "/", [
             SESSION_COOKIE + "=" + session + "; Path=/" + cookie_attributes() + "; Max-Age=" + str(DASHBOARD_SESSION_SECONDS)])
+
+    def _post_vm_account(self, path: str) -> None:
+        """VM local accounts (2026-12-16): sign in, change own password, sign out. Nothing else is reachable here."""
+        if path == LOCAL_LOGIN_PATH:
+            self._post_local_login(post_form(self)); return
+        name = dashboard_operator(self.headers.get("Cookie"))
+        if path == "/logout":
+            self._discard_unread_body()
+            token = _cookie(self.headers.get("Cookie"), SESSION_COOKIE)
+            with _login_lock:
+                if token:
+                    _dashboard_sessions.pop(token, None)
+            if name:
+                audit("sign_out", name, (local_account(name) or {}).get("role", ""), "/logout", "", "ok")
+            self.send_redirect_with_cookies("/login", [SESSION_COOKIE + "=; Path=/" + cookie_attributes() + "; Max-Age=0"])
+            return
+        if name is None or vm_local_role(name) is None:
+            self._discard_unread_body()
+            self.send_redirect("/login"); return
+        self._post_account_password(name, post_form(self))
 
     def _post_account_password(self, operator: str, form: Any) -> None:
         current = exact_form_value(form, "current") or ""
@@ -12741,10 +12830,20 @@ class Handler(BaseHTTPRequestHandler):
         if path not in _POSTS_KEEPING_DISPLAY_CACHE and not self.display_clear_pending:
             clear_display_cache()
         if vm_mode():
+            if vm_local_accounts_mode() and not self._vm_from_trusted_proxy():
+                self._vm_untrusted_refusal(); return
+            if vm_local_accounts_mode() and path in VM_ACCOUNT_POSTS:
+                self._post_vm_account(path); return
             email, role = self._vm_identity()
             if email is None or role is None:
+                if vm_local_accounts_mode():
+                    self._discard_unread_body()
+                    self.send_redirect("/login"); return
                 self._vm_identity_refusal(email); return
             self.vm_email = email
+            if vm_local_accounts_mode() and (local_account(email) or {}).get("must_change"):
+                self._discard_unread_body()
+                self.send_redirect(ACCOUNT_PASSWORD_PATH); return
             if role != ROLE_OPERATOR:
                 self._vm_refuse(HTTPStatus.FORBIDDEN, "Read-only access",
                                 "Viewers cannot change anything. Nothing was started or recorded."); return

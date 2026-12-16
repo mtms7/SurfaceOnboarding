@@ -1,0 +1,101 @@
+# REVIEW ARTIFACT - not installed; installed by _step37d_vm_local_accounts.sh on (owner decision 2026-12-16).
+# Internal-network (VPN) site with dashboard LOCAL ACCOUNTS: https://172.26.37.20:8443/ for named people only.
+# Install path: /etc/nginx/sites-available/surface-onboarding-lan.conf (replaces the basic-auth version of step 16B).
+#
+# Request path:  browser on the VPN --https--> VM 172.26.37.20:8443 (this site) --> dashboard 127.0.0.1:8000
+# The loopback tunnel site (surface-onboarding-tunnel.conf, 127.0.0.1:8443) is NOT changed.
+#
+# CONTROLS (all must pass): (1) the client address must be in lan-allow.conf (VPN ranges only; unchanged);
+# (2) the dashboard's own sign-in (SURFACE_ONBOARDING_VM_LOCAL_ACCOUNTS=1): username + password from the encrypted store,
+# a temporary password must be changed at the first sign-in, 5 wrong passwords lock the account for 15 minutes;
+# (3) the dashboard answers only requests carrying the nginx shared secret (a local shell user cannot bypass nginx);
+# (4) the VM refuses every action for every role (read-only phase 1).
+# Differences from the step 16B basic-auth site: no auth_basic; X-Forwarded-Email is always empty (the dashboard
+# ignores it in this mode anyway); the browser's Origin/Referer for THIS address are translated to the dashboard's one
+# public origin (https://localhost:8443), exactly as Host already is, so the sign-in form passes the dashboard's
+# cross-site check. Any other Origin/Referer is passed unchanged and is therefore refused by the dashboard.
+# LIMITS: the pilot self-signed certificate; brute-force throttling per client address (shared behind VPN NAT) plus the
+# per-account lockout. Never add a non-VPN allow range without SecOps.
+
+limit_req_zone $binary_remote_addr zone=surface_onboarding_lan:2m rate=10r/s;
+
+map $http_origin $surface_lan_origin {
+    default                      $http_origin;
+    "https://172.26.37.20:8443"  "https://localhost:8443";
+}
+map $http_referer $surface_lan_referer {
+    default                                   $http_referer;
+    "~^https://172\.26\.37\.20:8443(?<surface_lan_path>/.*)?$"  "https://localhost:8443$surface_lan_path";
+}
+
+server {
+    # The VM's own address only: not a wildcard, no port 80. Replaced at install time if the address differs.
+    listen 172.26.37.20:8443 ssl;
+    server_name 172.26.37.20;
+
+    server_tokens off;
+
+    # Same shared-secret include as the tunnel site (root-owned, outside the repository).
+    include /etc/nginx/surface-onboarding-proxy-secret.conf;
+
+    # Written by the install script: `allow <cidr>;` lines, then `deny all;`.
+    include /etc/nginx/surface-onboarding/lan-allow.conf;
+
+    ssl_certificate     /etc/nginx/surface-onboarding/tls/surface-onboarding.crt;
+    ssl_certificate_key /etc/nginx/surface-onboarding/tls/surface-onboarding.key;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_timeout 10m;
+    ssl_session_tickets off;
+
+    proxy_hide_header X-Powered-By;
+    proxy_hide_header X-Frame-Options;
+    proxy_hide_header X-Content-Type-Options;
+    proxy_hide_header Referrer-Policy;
+    add_header X-Frame-Options "DENY" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "same-origin" always;
+    add_header Cross-Origin-Opener-Policy "same-origin" always;
+    add_header Cross-Origin-Resource-Policy "same-origin" always;
+    add_header Cache-Control "no-store" always;
+
+    client_max_body_size 64k;
+    limit_req zone=surface_onboarding_lan burst=40 nodelay;
+
+    if ($request_method !~ ^(GET|HEAD|POST)$) {
+        return 405;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+
+        # Strip every client-supplied identity / role / forwarding header first.
+        proxy_set_header X-Forwarded-User         "";
+        proxy_set_header X-Forwarded-Groups       "";
+        proxy_set_header X-Forwarded-Preferred-Username "";
+        proxy_set_header X-Auth-Request-Email     "";
+        proxy_set_header X-Auth-Request-User      "";
+        proxy_set_header X-Auth-Request-Groups    "";
+        proxy_set_header X-Surface-Role           "";
+
+        # No proxy identity in this mode: the dashboard signs people in itself. Never client-supplied.
+        proxy_set_header X-Forwarded-Email        "";
+        # Same-site check: only this site's own address is translated to the dashboard's public origin.
+        proxy_set_header Origin                   $surface_lan_origin;
+        proxy_set_header Referer                  $surface_lan_referer;
+
+        proxy_set_header X-Surface-Proxy-Secret   $surface_proxy_secret;
+
+        # The dashboard accepts exactly one public host:port (SURFACE_ONBOARDING_PUBLIC_ORIGIN, today https://localhost:8443).
+        # nginx presents that fixed value, so the dashboard unit does not change and is not restarted.
+        proxy_set_header Host              "localhost:8443";
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+
+        proxy_http_version 1.1;
+        proxy_connect_timeout 5s;
+        proxy_read_timeout    120s;
+        proxy_redirect off;
+    }
+}

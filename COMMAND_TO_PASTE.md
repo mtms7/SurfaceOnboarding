@@ -1,3 +1,92 @@
+# Release r46 + VM sign-in with dashboard accounts, for Omri as viewer (2026-12-16) - each step ONLY after your go
+
+What it does:
+- New users sign in on the VM dashboard (https://172.26.37.20:8443) with a dashboard account. The super admin gives a temporary
+  password, and the user must choose their own at the first sign-in.
+- Viewers get the web page only: no SSH, no Linux account.
+- The VM stays read-only: every action is refused for every role.
+- The VPN allow-list, HTTPS and the tunnel stay as they are.
+
+What changes for you after step 7:
+- The tunnel (https://localhost:8443) also shows the sign-in form; you sign in as mmachados.
+- Elad's old basic-auth password stops working, so he needs his own account (later, step 6c).
+
+The old VM 172.26.37.20 is used here. The new VM (192.168.35.200) gets the same steps during its build.
+Passwords (workato, sudo, dashboard) are typed by you at the prompts. Never paste them to Claude.
+Labels: [PC] = PowerShell tab in the repo folder; [PC->VM] = typed in the PC tab, runs on the VM.
+
+## Step 0 - [PC] Claude, with your go: commit the step A/B files (you push), then build the r46 archive from that commit
+Claude:
+- builds `surface-onboarding-r46-<commit>.tar.gz` (git archive without docs/diagrams, LF only, SHA-256, check_release_archive);
+- fills the archive name and SHA-256 into `_step37b_vm_stage_r46.sh`;
+- runs the full suite on the unpacked archive.
+
+## Step 1 - [PC] you: download the cryptography wheels for the VM's Python 3.12 (Linux) from PyPI, about 7 MB, 3 files
+    py -3.12 -m pip download --only-binary=:all: --platform manylinux_2_28_x86_64 --platform manylinux_2_17_x86_64 --platform manylinux2014_x86_64 --python-version 3.12 --implementation cp --abi cp312 --abi abi3 --abi none cryptography==46.0.7 -d "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-wheels"
+Expect "Saved ..." for cryptography, cffi and pycparser. Then tell Claude "wheels done". Claude writes `wheels-requirements.txt`
+(name==version --hash=sha256:...) next to them, so pip on the VM refuses any other file.
+
+## Step 2 - [PC] upload everything to the VM (password prompts for workato)
+    ssh workato@172.26.37.20 "mkdir -p /tmp/r46-upload/wheels"
+    scp "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-wheels/*.whl" workato@172.26.37.20:/tmp/r46-upload/wheels/
+    scp "C:/Users/Milton Stevenson/.surface-onboarding/releases/r46-wheels/wheels-requirements.txt" "C:/Users/Milton Stevenson/.surface-onboarding/releases/__R46_ARCHIVE__" "C:/Users/Milton Stevenson/.surface-onboarding/releases/__R46_ARCHIVE__.sha256" integration/deployment/vm_pilot/_step37a_vm_python_cryptography.sh integration/deployment/vm_pilot/_step37b_vm_stage_r46.sh integration/deployment/vm_pilot/_step37c_vm_activate_r46.sh integration/deployment/vm_pilot/_step37d_vm_local_accounts.sh integration/deployment/vm_pilot/nginx-surface-onboarding-lan.conf.template integration/deployment/vm_pilot/nginx-surface-onboarding-lan-accounts.conf.template workato@172.26.37.20:/tmp/r46-upload/
+(Claude replaces `__R46_ARCHIVE__` after step 0.)
+
+## Step 3 - [PC->VM] install cryptography into the dashboard's Python (offline, hash-checked)
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r46-upload/_step37a_vm_python_cryptography.sh"
+Expect:
+- "AES-GCM OK" and "newly installed: cffi cryptography pycparser". Or "already works": nothing is installed.
+- Undo: same command with `rollback`.
+
+## Step 4 - [PC->VM] stage r46 and run its tests (nothing activated)
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r46-upload/_step37b_vm_stage_r46.sh"
+Expect:
+- checksum OK, "no absolute or .. paths", CR check "none";
+- "cryptography present";
+- suite "OK (skipped=...)", and the VM-accounts tests OK;
+- both guards passed;
+- `app` unchanged.
+Paste the output to Claude.
+
+## Step 5 - [PC->VM] activate r46 (restarts only the dashboard; sign-in still the old way)
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r46-upload/_step37c_vm_activate_r46.sh"
+Expect:
+- tunnel GET / 200, POST 403/405, direct 4xx.
+- It records the previous release. Undo: same command with `rollback`.
+
+## Step 6 - [PC->VM] accounts: store and key, your super admin, Omri as viewer (hidden prompts; nothing visible changes yet)
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r46-upload/_step37d_vm_local_accounts.sh prepare"
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r46-upload/_step37d_vm_local_accounts.sh account init-superadmin --username mmachados"
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r46-upload/_step37d_vm_local_accounts.sh account add-user --username omri.haring --role viewer"
+- 6b: Omri's temporary password is 12+ characters and must not contain his username. You choose it.
+- 6c, later: Elad and John are the same `add-user` command. `--role viewer` on the VM; the VM refuses actions for operators too.
+- Check: `... account status` lists mmachados superadmin and omri.haring viewer [must_change].
+
+## Step 7 - [PC->VM] THE SWITCH: the VM dashboard uses these accounts
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r46-upload/_step37d_vm_local_accounts.sh on"
+Expect:
+- "identical" (the live LAN site matches the reviewed template);
+- the drop-in printed;
+- nginx -t ok;
+- tunnel /login 200, tunnel / 303, direct 403, LAN-from-VM 403.
+Then [PC browser on the VPN]: open https://172.26.37.20:8443/ and sign in as mmachados. You see the dashboard, read-only.
+Undo, exact (restores the basic-auth site, removes the drop-in):
+
+    ssh -t workato@172.26.37.20 "sudo sh /tmp/r46-upload/_step37d_vm_local_accounts.sh off"
+
+## Step 8 - Omri (Israel), after you send him his temporary password through an approved secret channel (not Slack, email or this chat)
+1. On the Pentera VPN, PowerShell: `Test-NetConnection 172.26.37.20 -Port 8443`.
+   - TcpTestSucceeded True: go on.
+   - False: routing problem; ask IT whether his VPN reaches 172.26.0.0/16.
+2. Open https://172.26.37.20:8443/ and accept the certificate warning.
+   - Sign-in form: OK.
+   - "403 Forbidden" from nginx: his VPN address is outside 10.213.213.0/24. You read it on the VM:
+     `ssh -t workato@172.26.37.20 "sudo grep 'forbidden by rule' /var/log/nginx/error.log | tail -3"`. Only an IT-confirmed VPN
+     range is added (step 16B allow list).
+3. He signs in as omri.haring with the temporary password, chooses his own (12+ characters), and then sees the dashboard,
+   read-only.
+
+
 # New onboarding VM "surface-oi" at 192.168.35.200 on VLAN 35 (2026-12-15) - each step ONLY after your go
 
 Goal: rebuild what workato-opa-01 (172.26.37.20) does, on the VLAN 35 VM "CSEIL | surface-v35-test" (vm-571020), with first user surface-oi.

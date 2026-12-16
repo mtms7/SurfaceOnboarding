@@ -6,6 +6,21 @@ Based on the request sent 2026-11-12 (email + attachment `docs/66_SALESFORCE_INT
 
 ---
 
+## Outcome of the call (2026-12-16, with Omri Haring) - read this first
+
+- **Audit trail exists:** the CO's **Related** tab shows **Customer Onboarding History**, the field history: who, when, old and new
+  value. We want it to also show whether a change came from the dashboard or was made directly in Salesforce.
+- **Omri's counter-proposal:** no single integration user for writes. Each operator (Milton, John, Elad) writes with their **own
+  Salesforce user** from the dashboard, plus an extra field that marks the change as made in the dashboard.
+- **Omri asked for view-only access to the VM dashboard** (omri.haring@pentera.io, Israel).
+- **Our answer and next steps:** `docs/69_PROPOSAL_PERSONAL_SF_USERS_AUDIT_FIELD_AND_VM_VIEWERS_2026-12-16.md`.
+  - Personal users for writes, with 3 audit fields and a before-save Flow that sets Change Source = Dashboard or Salesforce.
+  - A **read-only** integration user only for the unattended VM refresh.
+  - Omri as a viewer on the existing VM first. Diagnose his VPN path before that.
+- The agenda below is kept as prepared. Its integration-user part now applies only to the read-only refresh user.
+
+---
+
 ## Goal of the call (say this first)
 
 Agree to create one API-only integration user, `surface-oi@pentera.io`, with a small permission set and JWT sign-in, so the Surface
@@ -83,6 +98,9 @@ onboarding automation stops running on my personal Salesforce login and keeps wo
 4. Contact access for the Primary User: View All Records on Contact, or through the parent account?
 5. Changes will show this user as "Last Modified By". Do you want a field `Onboarding_Automation_Operator__c` (who clicked) plus field
    history on the stage and ID fields, or is Last Modified By plus our own log enough?
+6. IP restriction for the integration user: which egress address will you accept? The onboarding host moves from VLAN 226 to VLAN 35
+   (new VM 192.168.35.200), and the laptop changes networks, so this is probably the VPN egress. If unsure, add the restriction after the
+   read-only test.
 
 **6. Next steps and owners (5 min)** - write the answers down on the call
 | Step | Owner | Date |
@@ -98,12 +116,21 @@ onboarding automation stops running on my personal Salesforce login and keeps wo
 - [ ] Yes / no on the user and the permission set as listed (and any change they ask for).
 - [ ] Who creates it, and by when.
 - [ ] The team mailbox for the user's email.
-- [ ] Answers to the 5 questions (or who will answer).
+- [ ] Answers to the 6 questions (or who will answer).
 - [ ] How they want the certificate sent (it is public, so email or ticket is fine).
 
 ---
 
 ## Notes for the owner (not for the call)
+
+- **Update 2026-12-16 (after the call), where the key lives:**
+  - **If writes stay on the integration user:** key on the **PC first**. Since 2026-12-15 the PC runs unattended (dashboard watchdog
+    `SurfaceOnboarding-Dashboard` and the hidden VM tunnel task), the production runs happen there, and the new VM is not built yet.
+  - **If Omri's model is accepted (docs/69):** writes use personal sign-ins and need no key. The read-only integration user's key then
+    goes on the **new VM** (192.168.35.200), the host that must refresh without a person.
+  - One key per host; moving means a new key pair and a certificate swap.
+- **IP restriction:** now question 6 in the agenda. The laptop changes networks and the host moves to VLAN 35, so expect the VPN egress,
+  or add the restriction after the read-only test.
 
 - **Update 2026-12-15:** the onboarding host is moving to the new VM 192.168.35.200 (VLAN 35, IT ticket 16729). Put the key there first,
   because that host must run without me; the PC keeps my personal login for now. The egress IP may change after the move to VLAN 35, so ask

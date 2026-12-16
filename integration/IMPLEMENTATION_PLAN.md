@@ -3317,3 +3317,130 @@ Next safe action: none required for the clone. Optionally, on a day the PC is on
   - 53d4c04 and 88f3c9d are pushed to origin and team. The "CO-0897 ... (UNCOMMITTED)" section above is now committed.
   - Uncommitted: `COMMAND_TO_PASTE.md` (new top section N1-N9 with the N2 walk-through and A5 actual note; VLAN 35 results under the ticket section) and this plan.
   - Untracked files: leave alone. CO-0883: do not create.
+
+### Handoff 2026-12-16: Salesforce call outcome (Omri Haring), VM viewer for Omri, personal Salesforce users (continue here)
+
+**What happened (nothing sent, nothing changed outside this repo):**
+- The Salesforce call took place. The outcome is recorded at the top of `docs/68_AGENDA_SALESFORCE_CALL_2026-12-16.md`:
+  - The CO "Related" tab shows Customer Onboarding History (field history).
+  - Omri proposes personal Salesforce users for writes (Milton, John, Elad), plus a field that marks dashboard changes.
+  - Omri asked for view-only access to the VM.
+- docs/68 also got question 6 (IP restriction / egress) and a note on where the key lives:
+  - PC first if writes stay on the integration user.
+  - The new VM if the integration user becomes read-only.
+- **New:** `docs/69_PROPOSAL_PERSONAL_SF_USERS_AUDIT_FIELD_AND_VM_VIEWERS_2026-12-16.md`.
+  - Hybrid model: personal SSO+MFA Salesforce sessions for writes, plus a read-only integration user for the unattended VM refresh.
+  - Audit fields `Onboarding_Change_Source__c` (set by a before-save Flow only), `Dashboard_Run_Id__c` and `Dashboard_Action__c`.
+  - Anti-spoof layers: layout, FLS through the "Surface Onboarding Dashboard Writer" permission set, an optional session-based permission
+    set tied to the dashboard's External Client App, and a local run-ID log.
+  - Code changes listed for later.
+  - Viewer steps V1-V5 for Omri.
+  - 7 questions for the Salesforce team.
+- **Verified in the code:**
+  - Roles viewer/operator/admin exist (`integration/onboarding/users_file.py`).
+  - The VM refuses every POST for every role (`VM_OPERATOR_POSTS` is empty).
+  - VM LAN access = `lan-allow.conf` (10.213.213.0/24 since 2026-11-19) + basic auth htpasswd (`_step16a_vm_lan_users.sh`) + `users.txt`.
+- **Assumption, not verified:** the "VPN issue" is that Omri's Israel VPN/office address does not route to 172.26.0.0/16, or is outside
+  10.213.213.0/24. V1 tells which.
+
+**Next steps, in the owner's order (each only after the owner's go):**
+1. **Omri viewer on the existing VM 172.26.37.20 (docs/69 section 5):**
+   - V1: Omri tests 8443 on the VPN. Result is timeout, 403 or 401.
+   - V2: read-only nginx error log and `lan-allow.conf`.
+   - V3: add him to `users.txt` (viewer), copy `_step16a` to the VM, `add omri.haring@pentera.io`. The owner types the password at the
+     hidden prompt and shares it only through an approved secret channel.
+   - V4: only if needed, an IT-confirmed VPN pool range (no non-VPN range without SecOps).
+   - V5: Omri signs in and sees the viewer role.
+   - Write the commands at the top of `COMMAND_TO_PASTE.md` as their own section, labelled PC / VM.
+2. **Send docs/69's questions to Omri** (draft only; the owner sends).
+3. **New VM in parallel** (handoff 2026-12-15 above): finish N2 (Ubuntu install), then N3-N8. Carry `users.txt` (Omri and Elad as viewers).
+   Plan OneLogin via oauth2-proxy so no dashboard passwords are handed out.
+4. **Later, after Salesforce deploys the fields:** the code changes in docs/69 section 3.6, tests first.
+
+**State:**
+- PC tasks `SurfaceOnboarding-VmTunnel` and `SurfaceOnboarding-Dashboard` (Production) are registered and run without windows since
+  2026-12-15 10:09.
+- Uncommitted: docs/68 edits, docs/69 (new), this handoff, and earlier uncommitted items listed above. Commit only when the owner asks.
+
+### 2026-12-16 (later): owner decisions on docs/69 (supersede the step order in the handoff above)
+
+- **Model:** hybrid accepted.
+  - Personal SSO+MFA Salesforce users for writes, with the audit fields and Flow.
+  - A read-only integration user for the unattended VM refresh.
+- **Viewers:** dashboard only, never the VM. This applies to Omri and every future view-only user: no SSH, Linux account or password.
+- **Omri:** on the existing VM 172.26.37.20 first.
+- **Sign-in:** no passwords. OneLogin through oauth2-proxy; the basic-auth step V3 is dropped. The plan is docs/69 section 5.1, O1-O4:
+  - O1: OneLogin OIDC app request with both redirect URIs, 172.26.37.20 and 192.168.35.200.
+  - O2: read-only VM check for oauth2-proxy.
+  - O3: install and switch the LAN site to `auth_request`, with backups and rollback.
+  - O4: sign-in checks, then remove the htpasswd entries.
+  - Network checks V1/V2/V4 still apply for Omri in Israel.
+- **Operators:**
+  - Milton (admin).
+  - John Ostrander, Escalation Engineer (NA), USA, john.ostrander@pentera.io.
+  - Elad is added later.
+- **Next step:** draft the O1 request (Claude drafts, the owner sends) and V1 for Omri, then O2. Nothing is sent or changed yet.
+
+### 2026-12-16 (later): step A built - VM sign-in with local dashboard accounts (local code and tests only, not deployed)
+
+- **Owner decision (replaces OneLogin for viewers):** every new user gets a dashboard account with a temporary password from the super
+  admin. They change it at the first sign-in; operators then sign in to Salesforce with SSO on the PC. Omri first, on the existing VM,
+  as a viewer (dashboard only, no VM login).
+- **Code:** `tools/serve_attended_open_onboardings_dashboard.py`.
+  - New switch `SURFACE_ONBOARDING_VM_LOCAL_ACCOUNTS=1`, active together with `SURFACE_DASHBOARD_ACCOUNTS_DIR`, in VM mode only.
+    - The proxy identity header is ignored; identity is the local session cookie.
+    - A new user is forced to "Change password" first.
+    - A disabled or removed account is signed out.
+    - Only `/login/password`, `/account/password` and `/logout` are accepted; every other POST stays refused for every role.
+    - The Salesforce readiness probe after sign-in is skipped on the VM.
+    - The sign-in page has a VM note.
+  - The desktop is unchanged: `local_accounts_mode()` is still desktop-only.
+- **Code:** `tools/dashboard_accounts.py` gets `add-user --username --role viewer|operator`, `reset-password`, `disable`, `enable`, `remove`.
+  - Temporary password at a hidden prompt.
+  - Refusals happen before any prompt.
+  - Changes are audited without the password.
+- **Tests:**
+  - `integration/tests/test_vm_local_accounts_2026_12_16.py`: 16 OK.
+  - Neighbouring suites (local accounts, VM proxy, VM snapshot, desktop roles): 168 OK.
+  - Full hermetic suite: OK (skipped=14).
+- **Docs:** docs/69 decision 4 and new section 5.2 (built pieces, steps B and C). Section 5.1 OneLogin is kept as "not chosen".
+- **Next (each with the owner's go):**
+  - **B. VM deploy:**
+    - Release r46 with stage/activate and rollback.
+    - Check `cryptography` for the VM Python.
+    - Accounts folder `/var/lib/surface-onboarding/accounts` and a key under `/etc/surface-onboarding/`, owned by the service user.
+    - Add the two variables to the service.
+    - nginx LAN site: drop basic auth, keep the VPN allow-list, HTTPS and the rate limit.
+  - **C. Accounts on the VM:**
+    1. `init-superadmin` (mmachados).
+    2. `add-user omri.haring viewer`; the owner shares the temporary password through an approved secret channel.
+    3. Omri's network test V1 (V4 only with an IT-confirmed VPN range).
+    4. Omri signs in.
+- **Uncommitted:** the two tools, the new test, docs/68, docs/69 and this plan. Commit only on the owner's request.
+
+### 2026-12-16 (evening): step B prepared - r46 release and VM switch scripts (nothing built, uploaded or changed on the VM)
+
+- **Extra gate in the dashboard:** in VM local-accounts mode every request must also carry the nginx shared secret from a
+  loopback peer, so a local shell user cannot reach the sign-in at 127.0.0.1:8000. Test added.
+- **New LAN template** `integration/deployment/vm_pilot/nginx-surface-onboarding-lan-accounts.conf.template`.
+  - Same as the step 16B site, minus basic auth.
+  - X-Forwarded-Email is always "".
+  - Origin/Referer are translated to `https://localhost:8443` only for `https://172.26.37.20:8443`. Without this the dashboard's
+    same-site check refuses the sign-in POST, because nginx already presents Host localhost:8443.
+- **Scripts:**
+  - `_step37a_vm_python_cryptography.sh`:
+    - Offline, `--require-hashes` install of cryptography 46.0.7 into the managed Python 3.12 (apt python3-cryptography would reach 3.10).
+    - AES-GCM probe under MemoryDenyWriteExecute.
+    - Rollback uninstalls only what it installed.
+  - `_step37b_vm_stage_r46.sh`: archive name and SHA-256 are placeholders until the build; it refuses to run unfilled.
+  - `_step37c_vm_activate_r46.sh`: records the previous release; rollback.
+  - `_step37d_vm_local_accounts.sh`:
+    - `prepare`: store folder 0700, key 0440 root:surface-onboarding.
+    - `account ...`: runs tools/dashboard_accounts.py as the service user.
+    - `on`: diffs the live LAN site against the reviewed template, then a systemd drop-in with 3 variables, then the new site;
+      nginx -t, restart, reload, checks.
+    - `off`: exact undo.
+    - `status`.
+- **Tests:** test_vm_local_accounts_2026_12_16.py, 20 OK (includes the template/script checks). Both repo guards passed.
+- **Steps 0-8:** at the top of `COMMAND_TO_PASTE.md`. Step 0 (commit + build r46) needs the owner's go to commit. Step 1 (wheel
+  download) is the owner's.
