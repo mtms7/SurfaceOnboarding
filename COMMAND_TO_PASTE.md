@@ -1,3 +1,161 @@
+# New onboarding VM "surface-oi" at 192.168.35.200 on VLAN 35 (2026-12-15) - each step ONLY after your go
+
+Goal: rebuild what workato-opa-01 (172.26.37.20) does, on the VLAN 35 VM "CSEIL | surface-v35-test" (vm-571020), with first user surface-oi.
+Code comes from the PC release tarball (same r45 flow as today), NOT copied from the old VM: the old VM's keys, secrets and Salesforce
+session stay there. The old VM keeps running until cutover; on the new VM the Salesforce refresh timer, clone push, remote start,
+Redash collector and workato-agent stay OFF until you say cutover (two VMs must never both be live).
+Facts: old VM = Ubuntu 22.04, 2 vCPU / 16 GB / 120 GB, Python 3.12.14 built from source in /opt/surface-onboarding/runtime,
+nginx, sf CLI in /opt/surface-onboarding/sf-cli, user workato + service user surface-onboarding. Production onboarding (BackOffice
+SSO+MFA) runs on the PC dashboard (127.0.0.1:8012), not on the VM; the VM is the read-only dashboard + Salesforce read refresh.
+Note: 192.168.35.200 is our own pick, not assigned by IT yet (tell Rotem / ask IT to reserve it).
+
+## N1 - vCenter (Claude with your go, or your clicks): size the test VM like the old one
+- Power Off "CSEIL | surface-v35-test" (only the installer runs in RAM; nothing to lose; the temporary IP goes away).
+- Edit Settings: Memory 16 GB, Hard disk 1 -> 120 GB (thin), CPU stays 2. OK. Power On (boots the Ubuntu 26.04.1 installer ISO again).
+
+DONE 2026-12-15 13:05 local (Claude, owner's go): guest shutdown hung in the live installer, so hard Power Off 13:04; Reconfigure 13:05:20
+(Memory 4 -> 16 GB, Hard disk 1 16 -> 120 GB, CPU 2); Power On 13:05:31. Summary read back: 2 CPU, 16 GB, 120 GB, VLAN 35 connected,
+CD = ubuntu-26.04.1 ISO connected (Connect At Power On). The installer booted again from the ISO; the temporary IP is gone (set it in N2).
+
+## N2 - Install Ubuntu to disk (VM console in vCenter, or MobaXterm SSH to the installer - keyboard works properly there)
+Installer SSH: in the console press F1 > "Help on SSH access": it shows user "installer" and a one-time password. You type it; never paste it in chat.
+(For SSH the installer first needs the network: set it in the network screen below, then SSH to 192.168.35.200.)
+Walk-through (2026-12-15). A = vCenter web console (no passwords there: it drops Shift characters); B = MobaXterm.
+A1 Language: English > Enter.  A2 Keyboard: English (US) / English (US) > Done.  (If "Installer update available": Continue without updating.)
+A3 Type of install: Ubuntu Server (not minimized) > Done.
+A4 Network: arrow to ens192 > Enter > Edit IPv4 > IPv4 Method: Manual >
+   Subnet 192.168.35.0/24 | Address 192.168.35.200 | Gateway 192.168.35.254 | Name servers 8.8.8.8,1.1.1.1 | Search domains empty > Save.
+   ens192 must show "static 192.168.35.200/24". Do NOT press Done yet.
+A5 Press F1 (or the [ Help ] top right) > "Help on SSH access": it shows the address, user "installer" and a one-time password. Read it there.
+   ACTUAL 2026-12-15: the 26.04.1 Help menu has NO "Help on SSH access" item. Instead: F1 > Enter shell > `passwd installer`
+   (Claude typed the command only); YOU type a temporary password twice (lowercase letters + digits: the console drops Shift),
+   then `exit` to return to the installer. It only lives until the install reboots.
+B1 MobaXterm: new SSH session, host 192.168.35.200, user installer (port 22). Type the one-time password. Accept the host key
+   (it changes after the install: accept again for the installed system, only for 192.168.35.200). You get the same installer screen.
+   From here on use MobaXterm only (the console shows the same session; leave it alone).
+Choices:
+- Network ens192: Edit IPv4 > Manual: subnet 192.168.35.0/24, address 192.168.35.200, gateway 192.168.35.254, name servers 8.8.8.8,1.1.1.1
+- Proxy: empty. Mirror: default.
+- Storage: use entire disk, LVM. On the summary EDIT ubuntu-lv and set its size to the maximum (the installer uses only ~half by default).
+- Profile: your name, server name surface-oi-01, username surface-oi, password: you type it (twice).
+- Ubuntu Pro: skip. SSH: tick "Install OpenSSH server" (no key import). Snaps: none.
+- When done: "Reboot Now"; if asked, remove the ISO (vCenter Edit Settings > CD/DVD: Client device / disconnect).
+
+## N3 - PC tab (MobaXterm or PowerShell): first login and root
+    ssh surface-oi@192.168.35.200
+    sudo passwd root          # only if you want a root password; you type it. Default Ubuntu keeps root locked (sudo is enough).
+    passwd                    # change surface-oi's password later the same way
+    ip -br addr; ip route; curl -sS -o /dev/null -w '%{http_code}\n' https://redash.pentera.io    # expect 302
+
+## N4 - VM tab on the OLD VM (Worato - 172.26.37.20), read-only inventory (names/modes only, no secret values). Paste the output.
+    sudo sh -c 'lsb_release -ds; nproc; free -h | head -2; df -h / | tail -1
+    echo == units; systemctl list-unit-files "surface*" "workato*" nginx.service --no-pager
+    echo == timers; systemctl list-timers --all --no-pager | grep -i surface
+    echo == layout; ls -la /opt/surface-onboarding /opt/surface-onboarding/ops; readlink /opt/surface-onboarding/app
+    echo == config names; ls -la /etc/surface-onboarding /etc/nginx/sites-enabled /etc/nginx/surface-onboarding /etc/sudoers.d /usr/local/sbin
+    echo == state; ls -la /var/lib/surface-onboarding
+    echo == listen; ss -ltnp
+    echo == python; /opt/surface-onboarding/runtime/python-3.12.14/bin/python3.12 -V
+    echo == apt manual; apt-mark showmanual | tr "\n" " "; echo'
+
+## N5.. - build the new VM (Claude writes each script after N4; one go per step)
+N5 base: service user surface-onboarding, groups, Python 3.12.14 from source, sf CLI (hash-checked), nginx stopped.
+N6 secrets made fresh on the new VM: proxy-secret, TLS cert with SAN 192.168.35.200; snapshot.key copied from the PC (must match);
+   users.txt and htpasswd (you type passwords); lan-allow for the PC's VPN range.
+N7 release r45 from the PC tarball (ssh/scp to surface-oi@192.168.35.200, stage + activate scripts adapted for the new host/user).
+N8 dashboard + nginx + health timer on; check https://192.168.35.200:8443 and the tunnel. Salesforce refresh, clone push, remote start: OFF.
+N9 cutover (separate go): old VM timers off; PC tasks (tunnel, clone push, remote start) repointed to 192.168.35.200 and user surface-oi;
+   Salesforce sign-in on the new VM; then IT can retire or keep the old VM. Repo files with 172.26.37.20 updated in one commit.
+
+---
+
+# VLAN 35 test VM for IT ticket 16729 (2026-12-15) - vCenter web UI + the test VM's console; each step ONLY after your go
+
+Rotem (IT) asked: bring up a NEW VM on VLAN 35 and test redash.pentera.io before moving workato-opa-01. The test VM is throw-away:
+no install, no repo, no key, no password stored. It boots the Ubuntu Server ISO and we test from the installer's shell, then delete it.
+Do NOT clone workato-opa-01 (the clone would carry its keys and state). Do NOT guess an IP on VLAN 35 (address conflict): DHCP first,
+else the static IP IT gives us.
+
+## Step 1 - vCenter (vcenterrdp.pentera.rnd), read-only: look before creating
+- Folder RDP-RND > customer ops-Machines > Milton > LINUX > Surface: is "CSEIL | Surface Workato" (workato-opa-01) Powered On? Its host (10.0.1.7) connected? (explains "VM down since Dec 13").
+- Datastores > Files: is an Ubuntu Server ISO there (e.g. ubuntu-22.04*-live-server-amd64.iso)? Note its datastore and path. Or a Linux VM template you may use.
+- Tell Claude what you see. Nothing is changed in this step.
+
+DONE 2026-12-15 (Claude, read-only in the owner's Chrome): VM Powered On, host 10.0.1.7. Datastore is ME5-PROD01 (VMFS). ISO found: [ME5-PROD01] ISO/ubuntu-26.04.1-live-server-amd64.iso. Port group "VLAN 35" exists (distributed switch, next to VLAN 226).
+
+## Step 2 - vCenter: create the test VM (your clicks)
+Right-click the Surface folder > New Virtual Machine > Create a new virtual machine:
+- Name: surface-v35-test   Folder: the same Surface folder
+- Compute: a connected host or cluster (10.0.1.7 if it is up)
+- Storage: ME5-PROD01 (the datastore workato-opa-01 uses); thin provision
+- Guest OS: Linux, Ubuntu Linux (64-bit)
+- Hardware: 1 vCPU, 2 GB RAM, 16 GB disk (thin)
+- Network adapter 1: "VLAN 35" (the only adapter), Connect At Power On ticked
+- CD/DVD drive 1: Datastore ISO File = [ME5-PROD01] ISO/ubuntu-26.04.1-live-server-amd64.iso, Connect At Power On ticked
+Finish, Power On, then Launch Web Console.
+
+DONE 2026-12-15 12:23 local (owner's go; Claude clicked in the owner's Chrome): surface-v35-test (vm-571020) created in Milton > LINUX > Surface,
+host 10.0.1.7, ME5-PROD01, 2 vCPU, 4 GB RAM (2 GB is tight for the 26.04 live installer), 16 GB thin disk, one VMXNET3 adapter on VLAN 35 (DSwitch),
+CD = ISO/ubuntu-26.04.1-live-server-amd64.iso. Powered on 12:23:51; adapter and CD show Connected. Next: Step 3 in its web console.
+
+## Step 3 - test VM console (Ubuntu installer, nothing is installed)
+- Choose the language. On the "Network configuration" screen, read what the adapter shows: an address (DHCP worked) or "disabled / no address". Tell Claude.
+- Open a shell: Help (top right) > Enter shell. Type:
+
+    ip -br addr
+    ip route
+    getent hosts redash.pentera.io
+    curl -sS -o /dev/null -w 'redash %{http_code}\n' --max-time 10 https://redash.pentera.io/
+    curl -sS -o /dev/null -w 'google %{http_code}\n' --max-time 10 https://www.google.com/
+
+Expected: redash 302 or 200 = VLAN 35 reaches Redash; 000 = blocked (same as VLAN 226). google tells us the VM has internet at all.
+If there is NO address (no DHCP): stop here; we ask IT for a temporary static IP/mask/gateway/DNS in the ticket reply.
+
+RESULT 2026-12-15 ~12:30 local (Step 3, Claude in the owner's Chrome, read-only): installer Network screen: ens192 "disabled - autoconfiguration failed" (no DHCP).
+Shell: ens192 UP with carrier (LOWER_UP), only IPv6 link-local fe80::250:56ff:fe97:cb29/64, NO IPv4, `ip route` empty (no gateway, no IPv6 router either).
+getent hosts redash.pentera.io: no answer; curl redash.pentera.io and www.google.com: "Could not resolve host". Same as the 2026-12-09 probe: VLAN 35 gives no DHCP,
+so Redash reachability from VLAN 35 is NOT tested yet. Next: ask IT (ticket 16729) for a temporary static IP/prefix/gateway/DNS on VLAN 35, then Step 3b.
+Note: the web console drops Shift characters (: $ % { |), even with "Enforce US Keyboard Layout"; Step 3b needs ':'-free commands or the owner typing.
+
+RESULT 2 2026-12-15 ~12:35 local (owner asked for a 172.26.37.x test IP; VM renamed by owner to "CSEIL | surface-v35-test"): temporary 172.26.37.29/16,
+default via 172.26.0.1, DNS 8.8.8.8 (.29 did not answer ping from the PC first). On VLAN 35: ping 172.26.0.1 100% loss, ARP for 172.26.0.1 INCOMPLETE,
+DNS and curl (redash, google) "Resolving timed out". So VLAN 35 is not the 172.26.0.0/16 segment: VLAN 226's addressing does not work there.
+Removed again (ip addr del / ip route del; only lo left). The real VLAN 35 subnet/gateway must come from IT.
+
+RESULT 3 2026-12-15 ~12:42 local (UTC-8) (owner: "check the IP ranges available ... set a static one"): VLAN 35 = 192.168.35.0/24, gateway 192.168.35.254.
+How found: vCenter shows only one other VM on VLAN 35 (PRODUCT | Smolnik - Surface Tools, powered off, no IP); 90 s tcpdump on ens192 saw no IPv4/ARP at all;
+the PC's VPN routes 192.168.35.0/24; from the PC a ping sweep of the /24 answered ONLY .254 (TTL 255 = the firewall itself).
+Test (Step 3b done with 192.168.35.200/24, default via 192.168.35.254, DNS 8.8.8.8):
+  - gateway: ping 0.1 ms, ARP REACHABLE (so 192.168.35.0/24 is really the VLAN 35 segment)
+  - DNS: redash.pentera.io -> 10.10.22.94 / 10.10.28.80 (internal-redash-alb, eu-west-1); www.google.com resolves
+  - redash.pentera.io:443: CONNECTED from 192.168.35.200 to 10.10.28.80, TLS verified, HTTP/2 302 -> /login  <== works on VLAN 35 (never worked from VLAN 226)
+  - www.google.com: HTTP/2 200; login.salesforce.com: answers (full headers)
+  - from the PC over VPN: ping 192.168.35.200 OK (TTL 63), TCP 22 connects (installer sshd)
+Removed again (ip route del / ip addr del / resolvectl revert; only link-local left). .200 was a test pick; the real IP for workato-opa-01 must be assigned by IT.
+
+SET BACK 2026-12-15 ~12:55 local (owner's request, before replying to Rotem): 192.168.35.200/24 via 192.168.35.254, DNS 8.8.8.8 on the test VM again
+(live installer, in RAM only: lost on reboot). Claude checked from the PC: ping OK, TCP 22 open.
+
+## Step 3c - PC tab (PowerShell): you check you can reach the test VM at 192.168.35.200
+    Test-Connection 192.168.35.200 -Count 3
+    Test-NetConnection 192.168.35.200 -Port 22
+    ssh installer@192.168.35.200
+The installer's SSH user is "installer"; its one-time password is in the VM console: Help (F1) > "Help on SSH access". You type it; do not paste it in chat.
+Answer "yes" to the host key prompt only if this is the test VM; type "exit" to leave.
+
+## Step 3b - only with a static IP from IT (replace the <...> values IT gives)
+
+    ip link set ens192 up
+    ip addr add <IP>/<PREFIX> dev ens192
+    ip route add default via <GATEWAY>
+    echo "nameserver <DNS>" > /etc/resolv.conf
+
+Then the five commands of step 3 again. (The adapter may be ens160/ens33: use the name `ip -br addr` shows.)
+
+## Step 4 - clean up (your clicks, after the result is in the ticket)
+Power Off surface-v35-test > Delete from Disk. This is permanent; it held nothing.
+
+
 # Restart the PC dashboard (2026-12-15) - PC tab, PowerShell, in the repo folder; ONLY after your go and when no create or renewal is running
 
 Picks up two local fixes: Surface renewals (CO-0897) now appear under "Ready to onboard" on the main list, and the Case 3 operator-menu close fix (written after the 2026-12-14 restart).

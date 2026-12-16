@@ -3246,3 +3246,74 @@ Open owner decisions:
 - Optionally add (03:00, US) about 00:00 Israel to `EXPECTED_AS_OF` after one or two more observations.
 
 Next safe action: none required for the clone. Optionally, on a day the PC is on at 13:51 UTC, confirm in clone-push.log that the 13:51 run collects with exit=0.
+
+### 2026-12-15 (afternoon): vCenter vs AWS for hosting, read-only in the owner's Chrome (nothing changed)
+
+- **workato-opa-01 is back:** vCenter events show `VmPoweredOffEvent` 12/13/2026 9:47:36 PM (browser-local time) with NO user (not a vCenter user action: guest shutdown or host side), preceded by a console (MKS) ticket for `VCENTER.LOCAL\rotem.almog` at 12/13 3:56:29 AM. The owner powered it on 12/15 10:33:52 (plus a VmReconfiguredEvent 10:33:53 by the owner). The PC tunnel logged "tunnel up" right after; SSH 22 answers. VM: Ubuntu 64-bit, 172.26.37.20, host 10.0.1.7, cluster RND, network VLAN 226, 12 GB RAM, storage MLS-PRODUCT + vsanDatastore. Cause of the power-off not known (check `last -x` on the VM / ask Rotem).
+- **AWS account offered:** `pentera-cs-us` (383392926485), role PenteraDeveloperRole, us-east-2. Ohio: 1 default VPC, 3 subnets, 1 internet gateway, 0 peering connections, 0 virtual private gateways, 0 customer gateways, 0 site-to-site VPN, 0 NAT, 0 endpoints; EC2: 1 instance (stopped), 1 key pair, 2 security groups. So an instance there reaches the public internet (Salesforce, app.pentera.io) but NOT the internal Redash ALB (mgmt account, eu-west-1) nor the corporate network; reaching Redash would need the same DevOps link into the mgmt account that Erez declined.
+- **Recommendation given:** stay on vCenter (workato-opa-01 already runs the release, nginx, units, the PC tunnel/push; inside the VPN). Pursue the VLAN 35 test VM (COMMAND_TO_PASTE.md top) and IT 16729. AWS only if DevOps offers a private link to Redash; it would also need a new exposure/auth design and a data-location decision (customer tenant names/domains in a US CS account).
+
+### 2026-12-15 (afternoon): VLAN 35 test VM created (IT ticket 16729)
+
+- Step 1 (read-only): ISO `[ME5-PROD01] ISO/ubuntu-26.04.1-live-server-amd64.iso`; port group `VLAN 35` on DSwitch; workato-opa-01 storage is ME5-PROD01 (not MLS-PRODUCT).
+- Step 2 (owner's go, renamed by owner to `surface-v35-test`): created 12:23 in Milton > LINUX > Surface on host 10.0.1.7, ME5-PROD01, 2 vCPU / 4 GB / 16 GB thin, one adapter on VLAN 35, ISO attached; powered on 12:23:51, adapter + CD Connected. Not a clone of workato-opa-01; no IP set.
+- Next: Step 3 in the VM's web console (installer network screen, then Help > Enter shell: `ip -br addr`, `ip route`, `getent hosts redash.pentera.io`, curl redash/google). No DHCP -> ask IT for a temporary static IP. Step 4 (Power Off + Delete from Disk) only after the result is in the ticket.
+- Step 3 result (~12:30, owner's go, read-only in the console): no DHCP on VLAN 35. ens192 has carrier but no IPv4 and no routes (IPv6 link-local only); DNS and curl to redash/google fail with "Could not resolve host". Same as the 2026-12-09 probe. Redash reachability from VLAN 35 is still untested; it needs a temporary static IP from IT. surface-v35-test left powered on (installer only, nothing installed) until the owner says Step 4. The web console drops Shift characters, so Step 3b commands must avoid ':' '$' '%' or be typed by the owner.
+- Re-test with a VLAN 226-style address (~12:35, owner's request; VM renamed by owner to `CSEIL | surface-v35-test`): temporary 172.26.37.29/16, default via 172.26.0.1, DNS 8.8.8.8 (.29 checked silent from the PC first). On VLAN 35 the gateway does not answer (ping 100% loss, ARP INCOMPLETE); DNS and curl to redash/google time out. VLAN 35 is a different subnet; its IP/gateway/DNS must come from IT. Temporary address and route removed. SSH to workato-opa-01 from Claude's shell is refused (publickey) - the owner's key is not available to Claude, as intended.
+- VLAN 35 subnet found and tested (~12:42 local, owner's request "check the IP ranges available ... set a static one"): VLAN 35 = 192.168.35.0/24, gateway 192.168.35.254. Evidence: the PC's VPN routes 192.168.35.0/24; a PC ping sweep of the /24 answered only .254 (TTL 255); the only other VM on the port group (PRODUCT | Smolnik - Surface Tools) is powered off; 90 s tcpdump on VLAN 35 saw no IPv4/ARP. Temporary 192.168.35.200/24 via .254, DNS 8.8.8.8: gateway ARP REACHABLE (0.1 ms); redash.pentera.io resolves to the internal ALB (10.10.22.94 / 10.10.28.80) and **HTTPS 443 connects, TLS verified, HTTP/2 302 to /login**; google 200; login.salesforce.com answers; the PC reaches 192.168.35.200 over VPN (ping, TCP 22). Address/route/DNS removed. Conclusion for ticket 16729: VLAN 35 gives the Redash path VLAN 226 lacks; IT should assign the permanent IP for workato-opa-01 (192.168.35.200 was only a test pick). Next: owner's reply to Rotem; then Step 4 (Power Off, Delete from Disk) on the owner's go.
+- Owner decision (~12:55): keep 192.168.35.200 and rebuild workato-opa-01's role on this VM (first user surface-oi) before replying to Rotem; the test VM is NOT deleted. Old VM per vCenter: 2 vCPU / 16 GB / 120 GB, Ubuntu (22.04 per repo). Plan N1-N9 in COMMAND_TO_PASTE.md (code from the PC release tarball, fresh secrets except snapshot.key from the PC, refresh/clone-push/remote-start/redash/workato-agent OFF until cutover).
+- N1 done 13:05 (owner's go): test VM hard powered off (guest shutdown hung in the installer), reconfigured to 2 vCPU / 16 GB / 120 GB thin, powered on; read back 16 GB, 120 GB, VLAN 35 and ISO connected. Next: N2 (owner installs Ubuntu 26.04.1 with 192.168.35.200, user surface-oi).
+
+### Handoff 2026-12-15 end of day (~18:00 local, UTC-8): new VM surface-oi at 192.168.35.200, Ubuntu install in progress (continue here)
+
+**Where it stopped.** N2 (Ubuntu install on `CSEIL | surface-v35-test`, vm-571020) is part-way. The VM is powered on and runs the live installer only; nothing is on the disk yet.
+- Installer screens done, by Claude in the vCenter web console:
+  - Language English, keyboard English (US), Ubuntu Server.
+  - Network: ens192 Manual, subnet 192.168.35.0/24, address 192.168.35.200, gateway 192.168.35.254, name servers 8.8.8.8,1.1.1.1. Saved ("static 192.168.35.200/24"). **Done not yet pressed.**
+- Ubuntu 26.04.1's Help menu has no "Help on SSH access", so the installer shows no SSH password. Claude opened Help > Enter shell and ran `passwd installer`. The shell then waited at "New password:" for the owner. The temporary password is typed by the owner only: lowercase letters and digits, because the console drops Shift. Then `exit` returns to the installer.
+- Not known: whether the owner set that password and logged in from MobaXterm as `installer`. If the VM rebooted, or the installer was restarted, redo the network screen and the `passwd installer` step. See A4/A5 in `COMMAND_TO_PASTE.md`.
+
+**Next steps (each only after the owner's go):**
+1. **Finish N2 (owner, MobaXterm as `installer` or the vCenter console):**
+   - Network Done; Proxy empty; Mirror default.
+   - Storage: entire disk, LVM, then edit `ubuntu-lv` to the maximum size.
+   - Profile: name Surface OI, server `surface-oi-01`, user `surface-oi`. The owner types the password.
+   - Skip Ubuntu Pro. Tick OpenSSH server. No snaps. Install, then Reboot Now.
+   - If it boots into the installer again, disconnect the CD/ISO in vCenter (Edit Settings) and reset.
+2. **N3:**
+   - `ssh surface-oi@192.168.35.200` from MobaXterm/PC.
+   - `passwd`, and optionally `sudo passwd root` (the owner types both).
+   - Check the network: `ip -br addr; ip route; curl -sS -o /dev/null -w '%{http_code}\n' https://redash.pentera.io`. Expect 302.
+3. **N4:** read-only inventory on the old VM 172.26.37.20 (command in `COMMAND_TO_PASTE.md`, N4).
+4. **N5-N8:** build the new VM. Claude writes the scripts per step.
+   - Base packages; Python 3.12; service user `surface-onboarding`; groups; nginx.
+   - Fresh secrets, except `snapshot.key`, which is copied from the PC.
+   - Release r45 from the PC tarball.
+   - Turn on dashboard, nginx and health.
+   - Keep OFF until cutover: sf-refresh, clone push, remote start, redash collector, workato-agent.
+   - 172.26.37.20 is hard-coded in 45 repo files (216 hits): `tools/*.ps1 -VmHost`, vm_pilot scripts and templates, `scripts/*phase2*.ps1`. These need a parameter or switch before cutover.
+5. **N9:** cutover. Needs a separate go.
+
+**Other open items:**
+- **IT ticket 16729, reply to Rotem:**
+  - The draft was written in chat only; nothing was sent.
+  - It must say that VLAN 35 = 192.168.35.0/24 via .254 reaches Redash (HTTPS 302, TLS OK).
+  - It must say that 192.168.35.200 is our own pick, and ask IT to reserve it or assign the permanent IP.
+  - Sending it needs the owner's explicit OK.
+- **PC dashboard:**
+  - PID 44852 (started 09:35) on 127.0.0.1:8012 is still running.
+  - It does NOT carry the "Surface renewal writes Surface Account ID only" change (committed in 53d4c04).
+  - Restart it before the next Surface renewal run, with the owner's go and no runner active.
+- **Old VM 172.26.37.20:**
+  - Up since the owner's power-on 2026-12-15 10:33; the PC tunnel is up.
+  - Whether r45 is active is still unknown (`/opt/surface-onboarding/app` -> app-r45-staged-20261210).
+  - Newer commits are not deployed.
+  - The cause of the 2026-12-13 power-off is not known.
+- **Carried over:**
+  - CO-0895 operator and max scan read-back, then the Case 3 primary user.
+  - The slow dashboard pages investigation.
+  - `DATA_LIMIT_SECONDS` decision.
+- **Git:**
+  - 53d4c04 and 88f3c9d are pushed to origin and team. The "CO-0897 ... (UNCOMMITTED)" section above is now committed.
+  - Uncommitted: `COMMAND_TO_PASTE.md` (new top section N1-N9 with the N2 walk-through and A5 actual note; VLAN 35 results under the ticket section) and this plan.
+  - Untracked files: leave alone. CO-0883: do not create.
