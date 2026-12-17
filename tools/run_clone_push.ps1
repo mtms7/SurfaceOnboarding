@@ -12,16 +12,21 @@ is built by publish_vm_snapshot.py and pushed the same way (best effort, never c
 forced-command key (the bundle goes in on stdin; the VM verifies and answers one line: ingested | unchanged | refused:<code>).
 Exit: 0 ingested or unchanged, 1 collector failed (the push still tried the last good local clone), 2 build refused,
 3 VM refused, 4 VM not reachable (VPN down or key not accepted). Log: %LOCALAPPDATA%\SurfaceOnboarding\clone-push\clone-push.log
+-RecordsOnly (owner decision 2026-12-17): the new VM surface-oi-01 collects the Redash clone itself (step 40E) and refreshes Salesforce
+itself (step 40F), so the hourly task sends ONLY the masked production create records (step 3b). Steps 1-3 are skipped: no Redash read on
+this PC and no clone push. Exit then: 0 records ingested or unchanged, 2 records build failed, 3 VM refused, 4 VM not reachable.
+Defaults since 2026-12-17: the new VM 192.168.35.200, login surface-push (the old VM 172.26.37.20 / workato only when passed).
 #>
 [CmdletBinding()]
 param(
     [string]$PythonPath = 'C:\Users\Milton Stevenson\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe',
-    [string]$VmHost = '172.26.37.20',
-    [string]$User = 'workato',
+    [string]$VmHost = '192.168.35.200',
+    [string]$User = 'surface-push',
     [string]$PushKey = (Join-Path $env:USERPROFILE '.surface-onboarding\clone_push_ed25519'),
     [string]$HmacKeyFile = (Join-Path $env:USERPROFILE '.surface-onboarding\snapshot.key'),
     [ValidateRange(15, 1440)][int]$SnapshotEveryMinutes = 180,
-    [switch]$PushSnapshot
+    [switch]$PushSnapshot,
+    [switch]$RecordsOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -60,6 +65,16 @@ function Invoke-Native([string]$exe, [string[]]$arguments) {
 }
 
 try {
+    # The one ssh command line of every push (forced-command key, no prompt, pinned host key; the body goes in on stdin).
+    $sshArgs = @('-T', '-i', ('"{0}"' -f $PushKey), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
+        '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=8', ('{0}@{1}' -f $User, $VmHost), 'clone-push')
+    $collectExit = 0
+    $process = $null
+    $result = ''
+    $recordsResult = 'not_run'
+    if ($RecordsOnly) {
+        Write-Log "records_only host=$VmHost (no Redash read, no clone push)"
+    } else {
     # 1. collect (the collector writes only reason codes and counts; the Redash key is read from its DPAPI blob)
     $collected = Invoke-Native $PythonPath @((Join-Path $projectRoot 'tools\redash_inventory_collector.py'), '--collect', '--cached-ok', '--query-id', '253')
     $collectOut = $collected.Out
@@ -80,8 +95,6 @@ try {
 
     # 3. push: forced-command key, no prompt, pinned host key, bundle on stdin (a pipe would corrupt binary in PowerShell 5.1)
     Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
-    $sshArgs = @('-T', '-i', ('"{0}"' -f $PushKey), '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
-        '-o', 'ConnectTimeout=20', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=8', ('{0}@{1}' -f $User, $VmHost), 'clone-push')
     $process = Start-Process -FilePath 'ssh.exe' -ArgumentList $sshArgs -NoNewWindow -PassThru -Wait `
         -RedirectStandardInput $bundle -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     $result = Get-ResultCode $stdout
@@ -91,6 +104,7 @@ try {
         exit 4
     }
     Write-Log "push ssh_exit=$($process.ExitCode) result=$result"
+    }
 
     # 3b. the masked production create records for the VM queue ("Verified", the onboarded line; owner request 2026-10-27). Fast (local
     # files only), best effort, never changes this run's exit code. The VM merges them into its current snapshot and answers one line.
@@ -99,17 +113,21 @@ try {
         if (Test-Path -LiteralPath $recordsZip) { Remove-Item -LiteralPath $recordsZip -Force }
         $recordsBuilt = Invoke-Native $PythonPath @((Join-Path $projectRoot 'tools\build_records_push_bundle.py'), '--key-file', $HmacKeyFile, '--out', $recordsZip)
         Write-Log "records_build exit=$($recordsBuilt.Exit)"
+        if ($recordsBuilt.Exit -ne 0 -or -not (Test-Path -LiteralPath $recordsZip)) { $recordsResult = 'build_failed' }
         if ($recordsBuilt.Exit -eq 0 -and (Test-Path -LiteralPath $recordsZip)) {
             Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
             $recordsProcess = Start-Process -FilePath 'ssh.exe' -ArgumentList $sshArgs -NoNewWindow -PassThru -Wait `
                 -RedirectStandardInput $recordsZip -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             $recordsLine = if (Test-Path -LiteralPath $stdout) { [string](Get-Content -LiteralPath $stdout -TotalCount 1) } else { '' }
+            $recordsTransport = if (Test-Path -LiteralPath $stderr) { (Get-Content -LiteralPath $stderr -Raw) } else { '' }
             $recordsResult = 'unexpected_output'
             if ($recordsLine -match '^(ingested-records snapshot-[0-9]{8}T[0-9]{6}Z(-[0-9]{1,3})?|unchanged-records)$') { $recordsResult = $recordsLine }
             elseif ($recordsLine -match '^refused:[a-z_]{1,40}$') { $recordsResult = $recordsLine }
+            elseif ($recordsProcess.ExitCode -eq 255 -or $recordsTransport -match 'Permission denied|Host key verification failed|timed out|refused|No route') { $recordsResult = 'unreachable_or_key_not_accepted' }
             Write-Log "records_push ssh_exit=$($recordsProcess.ExitCode) result=$recordsResult"
         }
     } catch {
+        $recordsResult = 'records_failed'
         Write-Log "records_failed $($_.Exception.GetType().Name)"
     }
 
@@ -146,6 +164,12 @@ try {
         # not due yet: nothing to log
     } catch {
         Write-Log "snapshot_failed $($_.Exception.GetType().Name)"
+    }
+    if ($RecordsOnly) {
+        if ($recordsResult -match '^(ingested-records |unchanged-records$)') { exit 0 }
+        if ($recordsResult -in @('build_failed', 'records_failed')) { exit 2 }
+        if ($recordsResult -eq 'unreachable_or_key_not_accepted') { exit 4 }
+        exit 3
     }
     if ($process.ExitCode -eq 0 -and $result -match '^(ingested|unchanged) ') {
         if ($collectExit -ne 0 -and $collectExit -ne 2) { exit 1 }

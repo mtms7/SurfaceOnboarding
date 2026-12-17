@@ -20,8 +20,8 @@ at all (time-out, no route) only warns: the loop connects by itself once the VM 
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [string]$VmHost = '172.26.37.20',
-    [string]$User = 'workato',
+    [string]$VmHost = '192.168.35.200',  # the new VM surface-oi-01 since 2026-12-17 (old VM: -VmHost 172.26.37.20 -User workato)
+    [string]$User = 'surface-push',
     [string]$KeyFile = (Join-Path $env:USERPROFILE '.surface-onboarding\vm_tunnel_ed25519'),
     [switch]$Remove
 )

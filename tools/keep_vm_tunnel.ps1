@@ -23,8 +23,8 @@ Then browse https://localhost:8443/ (accept the self-signed certificate). Stop w
 #>
 [CmdletBinding()]
 param(
-    [string]$VmHost = '172.26.37.20',
-    [string]$User = 'workato',
+    [string]$VmHost = '192.168.35.200',  # the new VM surface-oi-01 since 2026-12-17 (old VM: -VmHost 172.26.37.20 -User workato)
+    [string]$User = 'surface-push',
     [int]$LocalPort = 8443,
     [string]$KeyFile = (Join-Path $env:USERPROFILE '.surface-onboarding\vm_tunnel_ed25519'),
     [ValidateRange(5, 600)][int]$MaxDelaySeconds = 60,

@@ -514,6 +514,74 @@ class ScriptTextTests(unittest.TestCase):
         for text in (register, run):
             self.assertNotRegex(text, r"(?i)password\s*=|Bearer\s+[A-Za-z0-9]|BEGIN (OPENSSH|RSA) PRIVATE")
 
+    def test_step41a_old_vm_stops_only_the_salesforce_refresh(self):
+        path = REPO / "integration" / "deployment" / "vm_pilot" / "_step41a_oldvm_stop_sf_refresh.sh"
+        raw = path.read_bytes()
+        self.assertNotIn(b"\r", raw)
+        text = raw.decode("utf-8")
+        code = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        joined = "\n".join(code)
+        # guards: only the old VM, never the new one
+        self.assertIn("172\\.26\\.37\\.20/", joined)
+        self.assertIn('[ "$(hostname)" != surface-oi-01 ]', joined)
+        # stop = timer off, wait for a running refresh, sign out, marker removed
+        self.assertIn("systemctl disable --now $TIMER", joined)
+        self.assertIn('"$LOGOUT"', joined)
+        self.assertIn('rm -f "$MARKER"', joined)
+        self.assertNotRegex(joined, r"(?m)(^\s*|[;&|] *)(kill|pkill|systemctl kill)\b")
+        # everything else stays for the one-day fallback
+        for kept in ("surface-onboarding-dashboard.service", "nginx", "workato-agent.service", "surface-onboarding-health"):
+            for line in code:
+                if kept in line:
+                    self.assertNotRegex(line, r"systemctl (stop|disable|mask)", line)
+        self.assertNotRegex(joined, r"rm -[rf]+ /opt|authorized_keys|sshd")
+        self.assertIn("ServerAliveInterval=30", joined)
+
+    def test_step41b_old_vm_retire_stops_without_deleting_and_agent_is_separate(self):
+        path = REPO / "integration" / "deployment" / "vm_pilot" / "_step41b_oldvm_retire.sh"
+        raw = path.read_bytes()
+        self.assertNotIn(b"\r", raw)
+        code = [line for line in raw.decode("utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        joined = "\n".join(code)
+        self.assertIn('[ "$(hostname)" != surface-oi-01 ]', joined)
+        self.assertIn("172\\.26\\.37\\.20/", joined)
+        # nothing is deleted, nothing is killed
+        self.assertNotRegex(joined, r"(?m)(^\s*|[;&|] *)(rm|kill|pkill|userdel|apt-get|apt|shutdown|poweroff|reboot)\b")
+        # the health timer goes off before the dashboard it would restart
+        stop = joined[joined.index("  stop)"):joined.index("  stop-agent)")]
+        self.assertLess(stop.index("disable --now $HEALTH"), stop.index("disable --now $DASH"))
+        self.assertIn("disable --now nginx.service", stop)
+        # the Workato agent is never in the plain stop: only in its own mode
+        self.assertNotIn("$AGENT", stop.replace("systemctl is-active $AGENT", ""))
+        agent = joined[joined.index("  stop-agent)"):joined.index("  revert)")]
+        self.assertIn("systemctl disable --now $AGENT", agent)
+
+    def test_records_only_and_new_vm_defaults_2026_12_17(self):
+        """Owner decision 2026-12-17: the new VM collects the clone itself, so the PC task sends only the create records."""
+        tools = REPO / "tools"
+        run = (tools / "run_clone_push.ps1").read_text(encoding="utf-8")
+        register = (tools / "register_clone_push_task.ps1").read_text(encoding="utf-8")
+        self.assertIn("[switch]$RecordsOnly", run)
+        self.assertIn("[switch]$RecordsOnly", register)
+        # the switch skips the Redash read and the clone push: both sit inside the `if ($RecordsOnly) {...} else {` block
+        skip_start = run.index("if ($RecordsOnly) {")
+        skip_end = run.index("# 3b. the masked production create records")
+        self.assertLess(skip_start, run.index("redash_inventory_collector.py"))
+        self.assertLess(run.index("build_clone_push_bundle.py"), skip_end)
+        self.assertLess(run.index("RedirectStandardInput $bundle"), skip_end)
+        # records-only exit codes: 0 only for ingested/unchanged records
+        self.assertIn("if ($recordsResult -match '^(ingested-records |unchanged-records$)') { exit 0 }", run)
+        # the registered task passes the switch through
+        self.assertIn("$(if ($RecordsOnly) { ' -RecordsOnly' } else { '' })", register)
+        # new defaults: the new VM and its non-sudo push login; the old VM only when passed
+        for name in ("run_clone_push.ps1", "register_clone_push_task.ps1", "keep_vm_tunnel.ps1", "register_vm_tunnel_task.ps1"):
+            text = (tools / name).read_text(encoding="utf-8")
+            self.assertRegex(text, r"\[string\]\$VmHost = '192\.168\.35\.200'", name)
+            self.assertIn("[string]$User = 'surface-push'", text, name)
+            self.assertNotIn("[string]$User = 'workato'", text, name)
+        manual = (tools / "open_vm_tunnel.ps1").read_text(encoding="utf-8")
+        self.assertIn('$VmHost = "192.168.35.200", [string]$User = "surface-oi"', manual)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,15 +11,19 @@ key is accepted before anything is registered (the VM answers refused:empty_inpu
     powershell -ExecutionPolicy Bypass -File tools\register_clone_push_task.ps1           # register and start
     powershell -ExecutionPolicy Bypass -File tools\register_clone_push_task.ps1 -Remove   # unregister and stop
 The older task SurfaceOnboarding-RedashInventory becomes redundant (this task collects too); it can stay.
+-RecordsOnly (owner decision 2026-12-17): the task sends only the masked create records; the new VM surface-oi-01 collects the clone
+itself (step 40E). Defaults since 2026-12-17: 192.168.35.200, login surface-push (pass -VmHost 172.26.37.20 -User workato for the old VM).
+    powershell -ExecutionPolicy Bypass -File tools\register_clone_push_task.ps1 -RecordsOnly   # the new VM
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$PythonPath = 'C:\Users\Milton Stevenson\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe',
-    [string]$VmHost = '172.26.37.20',
-    [string]$User = 'workato',
+    [string]$VmHost = '192.168.35.200',
+    [string]$User = 'surface-push',
     [string]$PushKey = (Join-Path $env:USERPROFILE '.surface-onboarding\clone_push_ed25519'),
     [string]$HmacKeyFile = (Join-Path $env:USERPROFILE '.surface-onboarding\snapshot.key'),
     [ValidateRange(15, 180)][int]$IntervalMinutes = 60,
+    [switch]$RecordsOnly,
     [switch]$Remove
 )
 
@@ -67,16 +71,17 @@ if ($answer -eq 'refused:not_approved') { Write-Warning 'The VM answered not_app
 }
 
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -WorkingDirectory (Split-Path -Parent $PSScriptRoot) `
-    -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -PythonPath "{1}" -VmHost {2} -User {3} -PushKey "{4}" -HmacKeyFile "{5}"' -f $script, $PythonPath, $VmHost, $User, $PushKey, $HmacKeyFile)
+    -Argument ('-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -PythonPath "{1}" -VmHost {2} -User {3} -PushKey "{4}" -HmacKeyFile "{5}"{6}' -f $script, $PythonPath, $VmHost, $User, $PushKey, $HmacKeyFile, $(if ($RecordsOnly) { ' -RecordsOnly' } else { '' }))
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) `
     -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes) -RepetitionDuration (New-TimeSpan -Days 3650)
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15) `
     -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RunOnlyIfNetworkAvailable
 $principal = New-ScheduledTaskPrincipal -UserId ("{0}\{1}" -f $env:USERDOMAIN, $env:USERNAME) -LogonType Interactive -RunLevel Limited
 
-if ($PSCmdlet.ShouldProcess($taskName, "Register scheduled task: collect and push the production clone to $VmHost every $IntervalMinutes min")) {
+$what = if ($RecordsOnly) { 'push the create records' } else { 'collect and push the production clone' }
+if ($PSCmdlet.ShouldProcess($taskName, "Register scheduled task: $what to $User@$VmHost every $IntervalMinutes min")) {
     Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Principal $principal `
-        -Description 'Interim: collects the Redash production clone and pushes it to the VM over a forced-command key (no secrets in this task).' -Force | Out-Null
+        -Description $(if ($RecordsOnly) { 'Pushes the masked onboarding create records to the VM over a forced-command key; the VM collects the clone itself (no secrets in this task).' } else { 'Interim: collects the Redash production clone and pushes it to the VM over a forced-command key (no secrets in this task).' }) -Force | Out-Null
     Write-Output "Registered $taskName (every $IntervalMinutes minutes while $env:USERNAME is signed in and the VPN is up). First run in about 2 minutes."
     Write-Output "Log: $env:LOCALAPPDATA\SurfaceOnboarding\clone-push\clone-push.log (result codes only). Check the VM with step 22C."
 }

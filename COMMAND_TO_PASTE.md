@@ -1,3 +1,48 @@
+# N9 DONE 2026-12-17 21:49 UTC: the old VM runs nothing of ours (workato-agent stopped too). Left: power it off in vCenter / IT, tell Rotem
+
+Undo the agent stop (PC tab; workato password, then sudo):
+```powershell
+ssh -o ServerAliveInterval=30 -t workato@172.26.37.20 "sudo systemctl enable --now workato-agent.service"
+```
+
+---
+
+# N9 part 2c DONE 2026-12-17 21:45 UTC: the old VM's dashboard, nginx and health timer are off (nothing deleted); workato-agent still on
+
+After your Workato check shows nothing uses the agent (PC tab; workato password, then sudo; /tmp is empty after a reboot, so upload first):
+```powershell
+scp -o ServerAliveInterval=30 "C:/Users/Milton Stevenson/Documents/Surface/Workato/integration/deployment/vm_pilot/_step41b_oldvm_retire.sh" workato@172.26.37.20:/tmp/
+```
+```powershell
+ssh -o ServerAliveInterval=30 -t workato@172.26.37.20 "sudo sh /tmp/_step41b_oldvm_retire.sh stop-agent"
+```
+Then power off workato-opa-01 in vCenter (or ask IT). Undo the stop: the same ssh with `revert`.
+
+---
+
+# N9 part 2b DONE 2026-12-17 19:54 UTC: the old VM's Salesforce refresh is off and its session signed out (dashboard kept 1 day)
+
+Status (PC tab; workato password, then sudo):
+```powershell
+ssh -o ServerAliveInterval=30 -t workato@172.26.37.20 "sudo sh /tmp/_step41a_oldvm_stop_sf_refresh.sh check"
+```
+Undo: the same with `revert`, then sign in on the old VM with `surface-sf-login`.
+
+---
+
+# N9 part 2a DONE 2026-12-17 19:50 UTC: the PC tasks point at the new VM (hourly push = records only; tunnel = new VM)
+
+Re-register (PC tab; no password; both default to 192.168.35.200 / surface-push now):
+```powershell
+powershell -ExecutionPolicy Bypass -File "C:/Users/Milton Stevenson/Documents/Surface/Workato/tools/register_clone_push_task.ps1" -RecordsOnly
+```
+```powershell
+powershell -ExecutionPolicy Bypass -File "C:/Users/Milton Stevenson/Documents/Surface/Workato/tools/register_vm_tunnel_task.ps1"
+```
+Back to the old VM (undo): add `-VmHost 172.26.37.20 -User workato` to both, and leave out `-RecordsOnly`.
+
+---
+
 # Step 40F DONE 2026-12-17 19:31 UTC: the new VM refreshes Salesforce itself (every 10 min; first run `refreshed`)
 
 After a VM reboot or when the page says "Salesforce session needed", sign in again (PC tab; sudo once, then SSO + MFA in your browser):

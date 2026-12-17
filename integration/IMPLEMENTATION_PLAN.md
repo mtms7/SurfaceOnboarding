@@ -3778,3 +3778,54 @@ and never saw or stored a password. Claude declined to capture or reuse the work
 - **Not verified by Claude:** the dashboard banner time on the new VM after the refresh (owner check).
 - **Uncommitted:** 40C-40F, the tests, docs/71, COMMAND_TO_PASTE.md and this file.
 - **Owner check (screenshot ~19:40 UTC):** the new VM page shows "Data as of 2026-12-17 19:34 UTC (refreshed on the VM from Salesforce)", "Clone 1 h 14 min old ... trusted", 18 open COs. The "US clone unusable: inventory_snapshot_missing" badge is still open: there is no US clone on the new VM (US clone push / query 257, proposed task).
+
+### 2026-12-17 (~11:50 local, 19:50 UTC): N9 part 2a - the PC tasks now point at the new VM (records-only push)
+
+- **Owner decision:** "Go, records-only". The new VM collects the Redash clone itself (40E), so the hourly PC task sends only the masked create records.
+- **Code:**
+  - `run_clone_push.ps1`: new `-RecordsOnly` switch. It skips steps 1-3 (no Redash read on the PC, no clone push) and runs step 3b only. Exit codes: 0 records ingested/unchanged, 2 build failed, 3 refused/unexpected, 4 unreachable. The records step now also tells a transport failure apart from a refusal.
+  - `register_clone_push_task.ps1`: `-RecordsOnly`, passed through to the task.
+  - New defaults `192.168.35.200` / `surface-push` in `run_clone_push.ps1`, `register_clone_push_task.ps1`, `keep_vm_tunnel.ps1` and `register_vm_tunnel_task.ps1`. `open_vm_tunnel.ps1` (manual, with a password) now uses `surface-oi@192.168.35.200`. The old VM is used only when `-VmHost 172.26.37.20 -User workato` is passed.
+  - New test `test_records_only_and_new_vm_defaults_2026_12_17`. Clone/records/snapshot/launcher tests: 83 OK. All 5 scripts parse.
+- **Run (no passwords):**
+  - `register_clone_push_task.ps1 -RecordsOnly` 19:47 UTC: key test OK, task replaced. First run 19:49: `records_only host=192.168.35.200`, `records_build exit=0`, `records_push ssh_exit=0 result=unchanged-records`, LastTaskResult 0, next 20:49 UTC.
+  - `register_vm_tunnel_task.ps1` 19:47 UTC: replaced 1 loop. Log `tunnel up` to `surface-push@192.168.35.200`; `https://localhost:8443/login` answers 200.
+- **Not changed:** remote start. It is off on the PC (no `-RemoteStart`), and `start_attended_dashboard.ps1` / `remote_start.py` still default to the old VM and login `workato`. Port 28D to the new VM before turning it on. The repo's old-VM step scripts and templates keep 172.26.37.20 as history.
+- **The old VM** no longer gets pushes; its clone will show "not trusted" after 6 h. Its own Salesforce refresh still runs until its timers are turned off.
+- **Next (separate go):** turn off the old VM's timers (one `workato` sudo session), keep it 1 day, then retire it; tell Rotem in ticket 16729.
+
+### 2026-12-17 (~11:54 local, 19:54 UTC): N9 part 2b - the old VM's Salesforce refresh is off and its session signed out
+
+- **New script** `_step41a_oldvm_stop_sf_refresh.sh` (check/stop/revert). Guards: only on 172.26.37.20, never on surface-oi-01.
+  - `stop`: the refresh timer is disabled, then it waits (up to 5 min) for a running refresh instead of killing it. Then `surface-sf-logout` and the `approved-sf-reader` marker removed.
+  - Kept for the one-day fallback: the dashboard, nginx, the health timer, the keys, the app trees and the data.
+  - `workato-agent` is not touched (a decision for retirement).
+  - Test `test_step41a_old_vm_stops_only_the_salesforce_refresh`; clone/records/snapshot 68 OK.
+- **Run** (owner typed the workato password twice; the first attempt was rejected, then sudo):
+  - before (19:52:46Z): timer enabled/active, a refresh `activating`, marker present, session 4 entries, last results `refreshed`.
+  - after (19:54:08Z): timer disabled/inactive, refresh inactive (the running one finished first), marker absent, session 0 entries. Logout said "Successfully logged out" and "session ended".
+  - The only timer left is health (2 min). Dashboard, nginx and workato-agent are active.
+- **The old VM is now frozen:** the last Salesforce data is from about 19:53 UTC, and there are no pushes since 18:53 UTC. Its page will show the clone as not trusted after 6 h.
+- **Undo:** `sudo sh /tmp/_step41a_oldvm_stop_sf_refresh.sh revert`, then sign in with `surface-sf-login` on the old VM.
+- **Next (owner decisions):**
+  - after 1 day (2026-12-18 or later), retire the old VM: stop the dashboard/nginx/health, decide on `workato-agent` (Workato OPA: check with its owner that nothing in Workato still uses this agent), then power off in vCenter or ask IT;
+  - tell Rotem (ticket 16729) that 172.26.37.20 can be reclaimed;
+  - clean up `app-r47-staged-20261216` and `incoming-r47`, or skip that if the VM is deleted.
+
+### 2026-12-17 (~13:45 local, 21:45 UTC): N9 part 2c - the old VM's dashboard is off; workato-agent waits for a Workato check
+
+- **New script** `_step41b_oldvm_retire.sh` (check/stop/stop-agent/revert). Guards: only on 172.26.37.20, never on surface-oi-01. It deletes nothing. `stop-agent` is a separate mode.
+  - Test `test_step41b_old_vm_retire_stops_without_deleting_and_agent_is_separate`; test_clone_push 37 OK.
+  - Later fix: the state line printed "disabled / none / inactive" (cosmetic, `st()`).
+- **Repo check:** approvals and create records are authoritative on the PC; the VM only showed display copies. Nothing had to be copied off.
+- **check, 20:02 UTC** (owner passwords; the first attempt's connection was closed, re-run):
+  - nginx sites = only `surface-onboarding-lan.conf` and `surface-onboarding-tunnel.conf`; listeners 22, 127.0.0.1:8000, 8443 (127.0.0.1 and 172.26.37.20), 53; 5 nginx requests in the last day.
+  - `phase1_validator` 0 and `phase2` intake 0 processes; nothing on 8787-8789 (not running since the 2026-12-15 reboot).
+  - `workato-agent`: enabled/active since 2026-12-15 18:35 UTC, 4 ESTABLISHED connections, 2 journal lines in 30 days (startup only), none in the last day. The agent may log to its own files, so "idle" is NOT proven from the VM.
+- **stop, 21:45 UTC:** health timer, dashboard and nginx disabled and inactive; no surface timers left. workato-agent still active.
+  - From the PC: `https://172.26.37.20:8443/login` -> 000 (down); `https://localhost:8443/login` (tunnel, new VM) and `https://192.168.35.200:8443/login` -> 200.
+- **Undo:** `sudo sh /tmp/_step41b_oldvm_retire.sh revert` (/tmp is cleared at reboot: upload it again first).
+- **Open (owner):**
+  - In Workato, check this agent's last activity and which connections and recipes use it. If none: `stop-agent`, then power off in vCenter or through IT, and tell Rotem (ticket 16729) that 172.26.37.20 can be reclaimed. If something uses it, it needs a new home first (not the new VM: no workato names there).
+- **21:49 UTC, owner: "Unused, stop it"** (Workato checked by the owner). `stop-agent`: workato-agent disabled and inactive. Every surface/workato service and timer on the old VM is now off; only sshd remains. Undo: `sudo systemctl enable --now workato-agent.service`.
+- **Left for the owner:** power off workato-opa-01 in vCenter (or ask IT); tell Rotem in ticket 16729 that 172.26.37.20 can be reclaimed, along with the rename and the .200 reservation. Delete the VM only after a quiet period (owner's call); nothing was deleted on it.
