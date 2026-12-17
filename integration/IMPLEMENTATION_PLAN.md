@@ -3662,3 +3662,119 @@ and never saw or stored a password. Claude declined to capture or reuse the work
   5. Omri: check his VPN path (only IT-confirmed ranges go in `lan-allow`). Send the temporary password through an approved channel, then the update (docs/70 §5).
   6. Audit code steps 1-3 of docs/70 §3.4 (local only, flag off). The first live history read needs an owner go.
   7. N9 cutover (separate go).
+
+### 2026-12-17 (afternoon local): N8 step 1 written - `_step40c_newvm_keys_and_push_gate.sh` (not run yet; nothing external changed)
+
+- **New script** `integration/deployment/vm_pilot/_step40c_newvm_keys_and_push_gate.sh`. It ports steps 22A, 22B and 15C with no "workato" names. Modes: `check`, `run`, `revert`. It stops unless the host is `surface-oi-01`.
+  - Login `surface-push`: not in sudo or any admin group (it stops if it is), locked, shell `/bin/sh`, home with no skeleton files. `/bin/sh` is used because bash would read `~/.bashrc` when sshd runs the forced command.
+  - Gate and ingest programs: the same as 22A, with the marker check first. The sudoers rule is `surface-push ... surface-clone-push-ingest ""`. It is drafted in /root and checked with `visudo -cf` before install, then `visudo -c`.
+  - Keys: the clone push (`from="10.213.213.0/24"`, forced gate, `restrict`) and the tunnel (`/bin/false`, `permitopen="127.0.0.1:8443"`). Both are tagged, so a re-run or revert touches only those lines.
+  - Marker `approved-clone-push`; copies of `*.sh` and `*.template` in `/opt/surface-onboarding/ops`.
+  - Checks before any change:
+    - `sshd -T -C user=surface-push,addr=10.213.213.13`: pubkey yes, UsePAM yes (otherwise OpenSSH refuses a `!`-locked login), `.ssh/authorized_keys`, and no AllowUsers, AllowGroups, DenyUsers or DenyGroups lines;
+    - the two `.pub` files hold one plain ed25519 line each, and the keys differ.
+  - **Self-test** after install: it runs the gate as `surface-push` with EMPTY input. This proves the path gate -> sudo -> ingest, including the sudo on Ubuntu 26.04 (possibly sudo-rs). It must print `refused:empty_input`; otherwise the script stops. Nothing is ingested.
+- **Test:** `test_clone_push.ScriptTextTests.test_step40c_new_vm_push_login_gate_and_keys` (LF only, the restrictions, the marker order, the self-test, no systemctl/sshd_config/curl). `integration.tests.test_clone_push`: 31 OK, sf off PATH. Locally, dash `-n` OK, and `pubkey()`/`drop_tagged()` were exercised with the real public keys and a bad key.
+- **Found for step 2:**
+  - On the first push, `records_push` will say `refused:no_current_snapshot`, because the records are merged into an existing snapshot. A second run without `-PushSnapshot` adds them.
+  - No `snapshot-last-success.txt` exists, so `-PushSnapshot` will build the snapshot (about 6.5 min).
+  - The hourly task (about :51) shares the work files: start the manual push at about :53.
+- **COMMAND_TO_PASTE.md (top):** steps 1a-1d (upload folder check, scp of the script and the two `.pub` files, `check`, `run`) and step 2 (the manual push and the log check).
+- **Not done / not verified:** the script has NOT been run on the VM. No push to the new VM yet. Nothing committed.
+- **Owner question 2026-12-17:** the new VM is not yet verified with data, so holding replies were drafted in chat for Rotem (ticket 16729) and a short status for Omri. The full drafts in docs/70 §4/§5 wait for the data fix.
+- **Resume here:** the owner runs steps 1a-1d and pastes the output. Then step 2 (go), the data check and the `milton.viewer` first sign-in. Then the remaining steps 3-7 from the 2026-12-17 morning entry.
+
+### 2026-12-17 (~11:05 local, 19:05 UTC): N8 done on the new VM - push login, gate and keys live; first data pushed; admin key in the PC agent
+
+- **Owner go:** the owner gave Claude control for 2026-12-17 to run the steps. Claude ran the commands in Terminal tabs, and the owner typed every password and passphrase.
+- **`_step40c` run:**
+  - **First run:** installed the login, gate, ingest program, sudoers rule (sudo-rs: "parsed OK"), both keys and the marker. Then it **stopped at the self-test** with `refused:not_approved`.
+    - Cause: `/etc/surface-onboarding` is 0750 root:surface-onboarding (step 40A), so the gate, running as `surface-push`, cannot see the marker. On the old VM, step 22B had widened it to 0755.
+    - **Fix:** the gate no longer checks the marker. The ingest program still checks it first, as surface-onboarding. The folder stays 0750. Test updated.
+  - **Re-run (18:47 UTC):** the self-test printed `refused:empty_input`, "self-test OK".
+    - `surface-push` is locked (L), in its own group only, shell /bin/sh; its only sudo rule is `(surface-onboarding) NOPASSWD: ...surface-clone-push-ingest ""`.
+    - Both key lines are in place with the old VM's restrictions; marker created; 4 files in ops.
+    - No workato names.
+- **First push to the new VM** (`run_clone_push.ps1 -VmHost 192.168.35.200 -User surface-push -PushSnapshot`, started 18:53 UTC, after the 18:51 hourly run to the old VM):
+  - `push ssh_exit=0 result=ingested captured_at=2026-12-17T18:23:02Z rows=5509`;
+  - `records_push result=refused:no_current_snapshot` (expected on a first push);
+  - `snapshot_push ssh_exit=0 result=ingested-snapshot snapshot-20261217T190205Z` (the build took 8.5 min).
+- **Second push without -PushSnapshot (19:02 UTC):** `push result=unchanged`, `records_push ssh_exit=0 result=ingested-records snapshot-20261217T190248Z`.
+- **Admin key (owner decision, option B):** this removes the `surface-oi` password at every ssh/scp to the new VM. sudo still asks once per ssh session.
+  - The owner created `~/.ssh/surface_oi_admin_ed25519` with a passphrase (fingerprint `SHA256:ngDVv1Im...Ea4`).
+  - The Windows `ssh-agent` service was set to Manual and started; the owner approved the UAC prompt.
+  - `ssh-add` was done with the owner typing the passphrase.
+  - New script `_step40d_newvm_admin_key.sh` (check/add/revert, runs as surface-oi without sudo) added `from="10.213.213.0/24",no-agent-forwarding,no-X11-forwarding ... surface-oi-admin`.
+  - Test: `ssh -o BatchMode=yes` signed in with no prompt.
+  - **End of day:** `ssh-add -D`, because the Windows agent keeps keys across reboots. The VM line stays until the owner decides; undo with `_step40d ... revert`.
+- **Tests:** `integration.tests.test_clone_push` 32 OK (sf off PATH). Covers the 40C gate (exactly `set -eu` + `exec sudo ...`) and 40D (VPN-only, no sudo or sshd change).
+- **Not verified yet:** the owner's browser check of `https://192.168.35.200:8443/` (same COs as the old VM), and the `milton.viewer` first sign-in (new password requested and accepted).
+- **Still open:**
+  - The hourly task feeds only the old VM. The new VM gets data only from manual pushes until step 3 (second task, needs a task-name parameter) or N9.
+  - Nothing committed.
+- **Resume here:**
+  1. The owner checks the new VM page and the `milton.viewer` sign-in.
+  2. Then Rotem (docs/70 §4) and Omri (docs/70 §5; VPN path first, password only through an approved secret channel).
+  3. Step 3 (second push task), then audit steps 1-3, then N9.
+- **Owner check (~19:10 UTC):** `https://192.168.35.200:8443/` shows the same COs as the old VM. The data fix is verified, so the "after the fix" reply to Rotem (docs/70 §4) can go. The `milton.viewer` first sign-in is still to check.
+- **Owner check:** `milton.viewer` was asked for a new password at the first sign-in, and the change worked. Both checks from docs/70 §6 step 2 are done.
+- **Next:** the owner sends the Rotem reply; Claude does step 3 (second hourly push task for the new VM) after the owner's go. Then Omri (VPN range from IT first), the audit code, and N9.
+
+### 2026-12-17 (~11:25 local, 19:25 UTC): step 40E - the new VM collects the Redash clone itself (query 253, hourly)
+
+- **Owner question:** "is the Redash collection working on the VM, so I don't need to run more on my PC?" Read-only check:
+  - the new VM reached Redash (302; query API 404 without a key), but it had NO collector, key or Salesforce refresh;
+  - all data came from the PC push. The old VM never collected Redash either (no network path); its clone always came from the PC.
+- **New script** `integration/deployment/vm_pilot/_step40e_newvm_redash_collector.sh`: a port of 18A/18B/18C. Modes `check` / `key` / `enable` / `revert`.
+  - Query 253 (owner decision 2026-10-28).
+  - Key file `/etc/surface-onboarding/redash-key-253`, root:surface-onboarding 0640. There is no surface-redash-reader group; the collector's file check accepts this.
+  - The key is typed at a hidden prompt and shape-checked. `key` then runs a read-only probe as the service user.
+  - `enable` refuses unless the probe gives `normalize ok`. It then creates the marker `approved-redash-collector`, the service (the October hardening, `--collect --cached-ok --query-id 253`, `SURFACE_REDASH_KEY_FILE_253`) and an hourly timer, and starts one run.
+  - Test: `test_step40e_...`. `test_clone_push` + `test_redash_vm_collector`: 47 OK.
+- **Run** (owner: sudo, and the key pasted at the hidden prompt; Claude never saw it):
+  - Try 1: `redash_query_not_found` (Redash 404, a key not valid for query 253). `enable` did not run.
+  - Try 2, with the key from query 253's page: probe `row_count=5509 data_age_minutes=57 normalize=ok`, no missing or unexpected columns.
+  - `enable`: marker 19:20:20Z, units installed, timer enabled.
+  - Journal: two runs at 19:20:28 and 19:20:35 (the start plus the timer's first trigger), both `inventory_unchanged`, 5509 rows, `row_schema v2`, `refresh_failed false`, `refreshed false`, data age 57 min. Redash's own schedule refreshes query 253 hourly at about :23.
+  - Next run 20:21:10 UTC, then hourly.
+- **Fixed after the run:** `state()` said "collector log: none yet" and showed NEXT "-" while the run was finishing. It now reads the last report from the journal. The fixed script is uploaded to /tmp/newvm-upload (not yet copied to ops). Not checked yet: why `redash/collector.log` was not seen (needs sudo; the journal is authoritative).
+- **What still needs the PC:**
+  - the Salesforce snapshot, until N9 (sf sign-in + 10-minute refresh on the VM; the session lives in memory, so after a VM reboot the owner signs in again);
+  - the onboarded ("Verified") records from onboardings done on the PC (the VM refresh keeps the last pushed ones).
+  - The Redash clone no longer needs the PC for the new VM.
+- **Note:** the PC push (manual only for the new VM) writes the same clone folder. The ingest refuses older data, so both can coexist. No PC task targets the new VM.
+- **Resume here:** the owner sends the Rotem reply (accurate as drafted). Next: N9 (Salesforce on the VM). Optional: move the timer to about :30 (`OnCalendar`) so it reads right after Redash's :23 refresh. Commit when the owner asks.
+
+### 2026-12-17 (~11:35 local, 19:35 UTC): N9 part 1 - the new VM refreshes Salesforce itself; audit proposal docs/71
+
+- **New script** `_step40f_newvm_sf_login_and_refresh.sh` (check/install/revert): a port of 28A plus 28C with no workato names.
+  - Test: the login/logout programs are byte-identical to 28A's, apart from the header comment.
+  - It installs `surface-sf-login`/`-logout`, the tmpfiles memory folder, the `sf-login-url` (`https://pentera.my.salesforce.com`), the `approved-sf-reader` marker, and the sf-refresh service and timer from the r47 templates (10 min).
+  - It adds the dashboard drop-in `hide-sf-session.conf` (`InaccessiblePaths=-/run/surface-onboarding-sf`). 28C was never run on the old VM.
+- **Run 19:31 UTC** (owner: one sudo, then SSO + MFA in the owner's own browser over `-L 1717`):
+  - checks passed (Salesforce 302);
+  - dashboard restarted, `/login` 200;
+  - timer on;
+  - no workato names in the installed programs.
+- **Sign-in:** test query `"status": 0`; "channel 5: open failed" is the known harmless extra browser connection.
+- **First refresh:** `refreshed` (queue_rows=18, co_details=25, production_inputs=18, 7 unavailable, co_regions=18, 21 files), 2 min 7 s. Next run 19:43 UTC, then every 10 min.
+- **The new VM now runs without the PC for data:**
+  - Redash clone hourly (40E);
+  - Salesforce every 10 min (40F).
+  - Only the onboarded records still come from the PC push (they come from onboardings done on the PC).
+  - The session is memory-only: after a VM reboot or a Salesforce session expiry, the owner runs `surface-sf-login` again.
+- **Audit (owner request):** the Salesforce team refused an application user and proposed Customer Onboarding History.
+  - Proposal: `docs/71_PROPOSAL_DASHBOARD_VS_SALESFORCE_HISTORY_2026-12-17.md`.
+  - A dashboard stamp (`Dashboard_Write_Id__c` new per update + `Dashboard_Action__c` "<code> by <dashboard user>") goes in the SAME `sf data update` as the business field, tracked in history. This is possible because the builders pass all fields in one `--values`.
+  - Optional phase 2: a Flow with `Onboarding_Change_Source__c`.
+  - Fallback: one Task per write.
+  - Seven questions for Omri; order of work. Nothing built or written in Salesforce.
+- **Still open (N9 part 2, separate go):**
+  - repoint the PC tunnel/push/remote-start tasks to the new VM (records push: `-VmHost 192.168.35.200 -User surface-push`);
+  - parameterise the 45 files with 172.26.37.20;
+  - the old VM timers off, keep it 1 day, retire it;
+  - `_step40e` state fix copied to ops;
+  - Omri's VPN range from IT.
+- **Not verified by Claude:** the dashboard banner time on the new VM after the refresh (owner check).
+- **Uncommitted:** 40C-40F, the tests, docs/71, COMMAND_TO_PASTE.md and this file.
+- **Owner check (screenshot ~19:40 UTC):** the new VM page shows "Data as of 2026-12-17 19:34 UTC (refreshed on the VM from Salesforce)", "Clone 1 h 14 min old ... trusted", 18 open COs. The "US clone unusable: inventory_snapshot_missing" badge is still open: there is no US clone on the new VM (US clone push / query 257, proposed task).

@@ -368,6 +368,138 @@ class ScriptTextTests(unittest.TestCase):
             self.assertIn("set -", text)
             self.assertIsNone(re.search(r"(?i)(password|bearer |token\s*=)", text.replace("no password", "")), name)
 
+    def test_step40c_new_vm_push_login_gate_and_keys(self):
+        name = "_step40c_newvm_keys_and_push_gate.sh"
+        text = self.read(name)
+        self.assertTrue(text.startswith("#!/bin/sh\n# REVIEW ARTIFACT"), name)
+        self.assertIn("set -eu", text)
+        self.assertIn('[ "$(hostname)" = surface-oi-01 ]', text)
+        self.assertIsNone(re.search(r"(?i)(password|bearer |token\s*=)", text))
+        self.assertNotIn("PRIVATE KEY", text)
+        self.assertNotIn("$SSH_ORIGINAL_COMMAND", text)
+        self.assertNotRegex(text, r"(?m)^\s*(eval|sh -c|bash -c)\b")
+        for mode in ("check)", "revert)", "run)"):
+            self.assertIn(mode, text)
+        # workato appears only in the comment and the read-only name check, never as a login, path or rule
+        code = [line for line in text.splitlines() if "workato" in line.lower() and not line.lstrip().startswith("#")]
+        self.assertTrue(all("grep -rqi workato" in line or "echo " in line for line in code), code)
+        # dedicated non-sudo login, locked, /bin/sh, refused if it is in an admin group
+        self.assertIn("--shell /bin/sh", text)
+        self.assertIn('passwd -l "$PUSH_USER"', text)
+        self.assertIn("sudo|admin|adm|wheel|root", text)
+        self.assertIn("^usepam yes", text)
+        # the sudoers rule: one program, no arguments, validated outside sudoers.d before install
+        self.assertIn('surface-push ALL=(surface-onboarding) NOPASSWD: /usr/local/sbin/surface-clone-push-ingest ""', text)
+        self.assertIn('visudo -cf "$NEWRULE"', text)
+        self.assertIn("mktemp /root/", text)
+        # the two key lines keep exactly the old VM's restrictions
+        push = next(item for item in text.splitlines() if item.startswith("printf 'command=\"/usr/local/sbin"))
+        self.assertTrue(push.split("'", 2)[1].startswith('command="/usr/local/sbin/surface-clone-push-gate",from="%s",restrict '))
+        for loosened in ("permitopen", "port-forwarding", "pty", "environment"):
+            self.assertNotIn(loosened, push)
+        self.assertIn("PUSH_FROM=10.213.213.0/24", text)
+        tunnel = next(item for item in text.splitlines() if item.startswith("printf 'command=\"/bin/false\""))
+        self.assertIn('command="/bin/false",restrict,port-forwarding,permitopen="127.0.0.1:8443" %s %s', tunnel)
+        # the ingest program enforces the marker before the lock and the Python ingest
+        program = text.split("<<'EOF_INGEST'" + chr(10), 1)[1].split(chr(10) + "EOF_INGEST", 1)[0]
+        marker = program.index("/etc/surface-onboarding/approved-clone-push")
+        for later in ("flock", "ingest_clone_push.py", "python"):
+            self.assertLess(marker, program.index(later), later)
+        self.assertIn("env -i", program)
+        # the gate only hands stdin to the ingest (surface-push cannot read /etc/surface-onboarding, mode 0750)
+        gate = text.split("<<'EOF_GATE'" + chr(10), 1)[1].split(chr(10) + "EOF_GATE", 1)[0]
+        commands = [line for line in gate.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(commands, ["set -eu", "exec sudo -n -u surface-onboarding /usr/local/sbin/surface-clone-push-ingest"])
+        self.assertNotIn("install -d -m 0755 /etc/surface-onboarding", text)  # never widen the config folder
+        # the self-test sends EMPTY input only and stops unless the ingest answered refused:empty_input
+        self.assertIn('runuser -u "$PUSH_USER" -- "$GATE" </dev/null', text)
+        self.assertIn("refused:empty_input) echo", text)
+        # nothing outside its own scope is restarted or edited
+        for forbidden in ("systemctl", "sshd_config", "nginx -s", "curl "):
+            self.assertNotIn(forbidden, text)
+
+    def test_step40d_admin_key_is_vpn_only_and_changes_no_sudo_rule(self):
+        name = "_step40d_newvm_admin_key.sh"
+        text = self.read(name)
+        self.assertTrue(text.startswith("#!/bin/sh\n# REVIEW ARTIFACT"), name)
+        self.assertIn("set -eu", text)
+        self.assertIn('[ "$(hostname)" = surface-oi-01 ]', text)
+        self.assertIn('[ "$(id -un)" = surface-oi ]', text)  # runs as the admin login itself, never as root
+        self.assertIsNone(re.search(r"(?i)(password|bearer |token\s*=)", text))
+        self.assertNotIn("PRIVATE KEY", text)
+        self.assertNotIn("workato", text.lower())
+        line = next(item for item in text.splitlines() if item.startswith("printf 'from="))
+        self.assertIn('from="%s",no-agent-forwarding,no-X11-forwarding %s %s', line)
+        self.assertIn("FROM=10.213.213.0/24", text)
+        self.assertIn(r' $TAG\$', text)  # a re-run or revert touches only its own line
+        # commands only (comments and echoed messages may say "sudo"): no sudo, no sudoers, no service or sshd change
+        code = "\n".join(item.split('echo "', 1)[0] for item in text.splitlines() if not item.lstrip().startswith("#"))
+        for forbidden in ("sudo", "systemctl", "sshd_config", "NOPASSWD"):
+            self.assertNotIn(forbidden, code)
+
+    def test_step40e_redash_collector_hidden_key_query_253_and_hardened_unit(self):
+        name = "_step40e_newvm_redash_collector.sh"
+        text = self.read(name)
+        self.assertTrue(text.startswith("#!/bin/sh\n# REVIEW ARTIFACT"), name)
+        self.assertIn("set -eu", text)
+        self.assertIn('[ "$(hostname)" = surface-oi-01 ]', text)
+        self.assertIsNone(re.search(r"(?i)(password|bearer |token\s*=)", text))
+        self.assertNotIn("workato", text.lower())
+        for mode in ("check)", "key)", "enable)", "revert)"):
+            self.assertIn(mode, text)
+        # the key: hidden prompt only, never an argument, shape-checked, root:surface-onboarding 0640, value cleared
+        self.assertIn("stty -echo", text)
+        self.assertIn("[ -t 0 ]", text)
+        self.assertIn("*[!A-Za-z0-9]*", text)
+        self.assertIn('chown root:"$RUNAS" "$KEYF.new"; chmod 0640 "$KEYF.new"', text)
+        self.assertEqual(text.count("VALUE=\n"), 1 + text.count("VALUE=\n  chown"))  # cleared right after the write
+        self.assertNotRegex(text, r'echo[^\n]*\$VALUE')
+        self.assertNotIn("set -x", text)
+        # query 253 everywhere, with its own key variable; the collector runs with a clean environment
+        self.assertIn("QUERY=253", text)
+        self.assertIn("ExecStart=$PY $COLLECTOR --collect --cached-ok --query-id $QUERY", text)
+        self.assertIn("Environment=SURFACE_REDASH_KEY_FILE_$QUERY=$KEYF", text)
+        self.assertIn("env -i PATH=/usr/bin:/bin", text)
+        self.assertNotIn("SupplementaryGroups", text)
+        # enable refuses without a working probe, and creates the marker only after it
+        enable = text.split("\nenable) ;;", 1)[1]
+        self.assertLess(enable.index('"normalize": "ok"'), enable.index('> "$MARKER"'))
+        self.assertIn("ConditionPathExists=$MARKER", text)
+        self.assertIn("ConditionPathExists=$KEYF", text)
+        for hardening in ("NoNewPrivileges=yes", "ProtectSystem=strict", "MemoryDenyWriteExecute=yes",
+                          "CapabilityBoundingSet=\n", "SystemCallFilter=@system-service", "ReadOnlyPaths=$OPT"):
+            self.assertIn(hardening, text)
+        self.assertIn("OnUnitActiveSec=1h", text)
+        # nothing outside its own scope (commands only; the header comment names what it leaves alone)
+        code = "\n".join(item for item in text.splitlines() if not item.lstrip().startswith("#"))
+        for forbidden in ("sshd", "nginx", "surface-onboarding-dashboard", "clone-push", "sf org"):
+            self.assertNotIn(forbidden, code)
+
+    def test_step40f_ports_28a_programs_unchanged_and_hides_the_session(self):
+        name = "_step40f_newvm_sf_login_and_refresh.sh"
+        text = self.read(name)
+        old = self.read("_step28a_vm_install_sf_login_and_refresh.sh")
+        self.assertTrue(text.startswith("#!/bin/sh\n# REVIEW ARTIFACT"), name)
+        self.assertIn("set -eu", text)
+        self.assertIn('[ "$(hostname)" = surface-oi-01 ]', text)
+        self.assertIsNone(re.search(r"(?i)(password|bearer |token\s*=)", text.replace("never see a password, code or token", "")))
+        self.assertNotIn("workato", text.lower().replace('grep -qi workato', '').replace('workato named', '').replace('names workato', '')
+                         .replace('no workato names', '').replace('without any "workato" name', ''))
+
+        def body(script: str, tag: str) -> list[str]:
+            part = script.split("<<'" + tag + "'\n", 1)[1].split("\n" + tag, 1)[0]
+            return [line for line in part.splitlines() if not line.startswith("# Installed by") and not line.startswith("# Run from the PC")]
+
+        for tag in ("EOF_LOGIN", "EOF_LOGOUT"):
+            self.assertEqual(body(text, tag), body(old, tag), tag)  # the programs themselves are 28A's, byte for byte
+        self.assertIn("LOGIN_URL=https://pentera.my.salesforce.com", text)
+        self.assertIn("InaccessiblePaths=-/run/surface-onboarding-sf", text)
+        self.assertIn('install -m 0644 -o root -g root "$TEMPLATES/$SERVICE.template"', text)
+        self.assertIn("ssh -t -L 1717:127.0.0.1:1717 surface-oi@192.168.35.200", text)
+        code = "\n".join(item for item in text.splitlines() if not item.lstrip().startswith("#"))
+        for forbidden in ("sf data update", "sf data create", "sf data delete", "sshd", "nginx", "clone-push", "redash"):
+            self.assertNotIn(forbidden, code)
+
     def test_powershell_scripts_have_whatif_remove_and_no_secrets(self):
         register = (REPO / "tools" / "register_clone_push_task.ps1").read_text(encoding="utf-8")
         self.assertIn("SupportsShouldProcess", register)

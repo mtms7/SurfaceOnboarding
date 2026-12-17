@@ -1,3 +1,105 @@
+# Step 40F DONE 2026-12-17 19:31 UTC: the new VM refreshes Salesforce itself (every 10 min; first run `refreshed`)
+
+After a VM reboot or when the page says "Salesforce session needed", sign in again (PC tab; sudo once, then SSO + MFA in your browser):
+```powershell
+ssh -o ServerAliveInterval=30 -t -L 1717:127.0.0.1:1717 surface-oi@192.168.35.200 "sudo /usr/local/sbin/surface-sf-login"
+```
+Status: the same with `sudo sh /tmp/newvm-upload/_step40f_newvm_sf_login_and_refresh.sh check`. End the session: `sudo /usr/local/sbin/surface-sf-logout`.
+
+---
+
+# Step 40E DONE 2026-12-17 19:20 UTC: the new VM collects the Redash clone itself (query 253, hourly; next 20:21 UTC)
+
+Read-only status at any time (PC tab; asks only for sudo):
+```powershell
+ssh -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/newvm-upload/_step40e_newvm_redash_collector.sh check"
+```
+Undo: the same command with `revert` instead of `check`. It removes the timer, units, marker and key; the clone stays.
+Still from the PC until N9: the Salesforce snapshot. Still from the PC for good: the records of the onboardings you run there.
+
+---
+
+# N8 on the NEW VM (2026-12-17): push login, gate and keys (_step40c), then one manual push - each step ONLY after your go
+
+**Steps 1a-1d DONE 2026-12-17 18:47 UTC.**
+- The first `run` stopped at the self-test with `refused:not_approved`: /etc/surface-onboarding is 0750, so `surface-push` cannot see the marker.
+- Fixed: the gate no longer checks the marker; the ingest checks it as surface-onboarding.
+- The re-run printed "self-test OK", and the state is as designed.
+
+**Step 2 DONE 2026-12-17 19:02 UTC:**
+- clone `ingested` (5,509 rows);
+- snapshot `ingested-snapshot snapshot-20261217T190205Z`;
+- second push: records `ingested-records`.
+
+Next: you check https://192.168.35.200:8443/ (same COs as the old VM), then the `milton.viewer` first sign-in.
+
+**Admin key (option B) DONE:**
+- ssh/scp to surface-oi@192.168.35.200 no longer asks for the surface-oi password; sudo still asks.
+- End of day: run `ssh-add -D` (PC tab).
+- Undo on the VM: `ssh surface-oi@192.168.35.200 "sh /tmp/newvm-upload/_step40d_newvm_admin_key.sh revert"`.
+
+Why: the new VM shows "No data published yet" because no data feed reaches it (docs/70 section 2).
+Step 40C adds a separate non-sudo login, `surface-push` (keys only, locked, shell /bin/sh). It also adds:
+- the clone-push gate, the ingest program and a sudoers rule that allows one program with no arguments;
+- the PC's two PUBLIC keys, with the old VM's restrictions;
+- the approval marker;
+- copies of the step scripts in /opt/surface-onboarding/ops.
+It does not touch sshd, nginx, services, timers, snapshots, `surface-oi` or the old VM.
+You type every password (surface-oi, then sudo). [PC] = PowerShell tab in the repo folder; it runs on the VM through ssh.
+
+## Step 1a - [PC] make sure the upload folder exists and list it (one password)
+```powershell
+ssh -o ServerAliveInterval=30 surface-oi@192.168.35.200 "mkdir -p /tmp/newvm-upload && ls /tmp/newvm-upload"
+```
+Expect the earlier step scripts and archive. If the list is empty, the VM rebooted since N7: tell Claude, and only 40C gets copied to ops.
+
+## Step 1b - [PC] upload the script and the two PUBLIC keys (one password)
+```powershell
+scp -o ServerAliveInterval=30 "C:/Users/Milton Stevenson/Documents/Surface/Workato/integration/deployment/vm_pilot/_step40c_newvm_keys_and_push_gate.sh" "C:/Users/Milton Stevenson/.surface-onboarding/clone_push_ed25519.pub" "C:/Users/Milton Stevenson/.surface-onboarding/vm_tunnel_ed25519.pub" surface-oi@192.168.35.200:/tmp/newvm-upload/
+```
+Expect three "100%" lines. Upload only the `.pub` files, never the files without `.pub`.
+
+## Step 1c - [PC] read-only state before (passwords: surface-oi, then sudo)
+```powershell
+ssh -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/newvm-upload/_step40c_newvm_keys_and_push_gate.sh check"
+```
+Expect:
+- "push login: missing" and "missing:" for the gate, the ingest program, the sudoers rule and the marker;
+- sshd shows `pubkeyauthentication yes`, `usepam yes`, an authorizedkeysfile line with `.ssh/authorized_keys`, and NO allowusers or allowgroups lines.
+
+## Step 1d - [PC] install (this is your approval of the push to the new VM)
+```powershell
+ssh -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/newvm-upload/_step40c_newvm_keys_and_push_gate.sh run"
+```
+Expect, in order:
+- "checks passed";
+- the `surface-push` line with lock status `L` and only the group `surface-push`;
+- the two key lines, shortened (`...surface-clone-push` and `...surface-vm-tunnel`);
+- the marker line;
+- **"self-test OK: the gate reaches the ingest program as surface-onboarding"** (it sent EMPTY input; nothing ingested);
+- "copied N files";
+- the state.
+If it stops anywhere, paste the output to Claude.
+Undo (any time): same command with `revert` instead of `run` (or `sudo sh /opt/surface-onboarding/ops/_step40c_newvm_keys_and_push_gate.sh revert`).
+
+## Step 2 - [PC] one manual push to the new VM (ONLY after step 1 is OK and your go; takes about 7-8 minutes)
+Start it just after the hourly push to the old VM (that task runs at about :51; start at about :53). The two runs share work files.
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "C:/Users/Milton Stevenson/Documents/Surface/Workato/tools/run_clone_push.ps1" -VmHost 192.168.35.200 -User surface-push -PushSnapshot
+```
+Then check the log:
+```powershell
+Get-Content "$env:LOCALAPPDATA/SurfaceOnboarding/clone-push/clone-push.log" -Tail 8
+```
+Expect:
+- `push ssh_exit=0 result=ingested captured_at=...`;
+- `records_push ... result=refused:no_current_snapshot`. This is expected on this FIRST run only: the VM has no snapshot yet, and the records are merged into one;
+- `snapshot_push ssh_exit=0 result=ingested-snapshot snapshot-...`.
+Then run the same command once more WITHOUT `-PushSnapshot` (about 1 minute). Its records push should now say `ingested-records ...`, which adds the onboarded ("Verified") lines.
+Then reload https://192.168.35.200:8443/ and compare it with the old VM.
+
+---
+
 # NEW VM surface-oi-01 (192.168.35.200) - N3-N7 DONE 2026-12-16; next N8 access keys, then N9 cutover (separate go)
 
 The new VM serves the dashboard sign-in at https://192.168.35.200:8443/ (VPN 10.213.213.0/24). Certificate SHA-256 starts 42:C2:B7:CE.
