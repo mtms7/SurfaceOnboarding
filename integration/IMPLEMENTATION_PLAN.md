@@ -3551,3 +3551,82 @@ and never saw or stored a password. Claude declined to capture or reuse the work
 - **VM Salesforce refresh:** the journal shows `refused:session_needed` up to 18:56:48Z. The owner's `surface-sf-login` completed at about 18:57. From 19:00:28Z every 10-minute run ended `refreshed`: queue_rows=15, co_details=72, production_inputs=64, 6 unavailable. `refresh-status.json` was `ok` at 19:32:32Z. The banner the owner saw (attempt 18:56) predates the sign-in.
 - **Not verified by Claude:** a real password change in the browser; the owner does this as `milton.viewer`.
 - **Git:** nothing committed. Uncommitted: the dashboard fix, the tests, `_step38`, `_step37b` (filled), COMMAND_TO_PASTE.md and this plan.
+
+### 2026-12-16 (~12:30 local): new VM installed: Ubuntu 26.04.1 LTS, surface-oi-01, 192.168.35.200 (N2 done)
+
+- **Owner direction:** move what the old VM 172.26.37.20 does to the new VM, built clean, and use no "workato" names on it; the product is just Surface Onboarding.
+- **Defaults stated to the owner (no objection yet):**
+  - Fresh dashboard accounts on the new VM: a new key, and the 3 accounts re-created with temporary passwords. No key is copied from the old VM.
+  - The renaming covers the new VM, its scripts and the PC launchers. The repo folder name stays for now.
+  - Code comes from the PC release tarball (r47), not copied from the old VM.
+- **N2 installer screens:**
+  - Driven by Claude in the vCenter web console via Chrome, since the terminal tool cannot send keys into a running ssh.
+  - The network was static 192.168.35.200/24 via .254. Proxy empty; mirror default (il.archive.ubuntu.com).
+  - Storage: entire disk, LVM, no LUKS (unattended reboots). `ubuntu-lv` was grown from 58.996G to 117.996G; /boot 2G.
+  - Profile: name "surface onboarding", server `surface-oi-01`, user `surface-oi`.
+  - The owner typed the password in the console (lowercase and digits only, because the console drops Shift; to be changed with `passwd` over SSH).
+  - Ubuntu Pro skipped; OpenSSH on, with password authentication; no snaps. Security updates were installed by the installer.
+  - The ISO was auto-ejected (CD/DVD "Disconnected"). Rebooted to `surface-oi-01 login:` on tty1.
+- **SSH host key:** ED25519 `SHA256:ROY2YCEI5KcVtxDCpipjtrYoOKc7Fe/F+de9Ez2jz1c`. It was read on the console and matched `ssh-keyscan` from the PC. The installer's old key was removed from the PC's known_hosts (`ssh-keygen -R`, backup at known_hosts.old), and the new key added.
+- **Still named after the test:** vCenter VM name "CSEIL | surface-v35-test" (rename later). IT has not yet confirmed or reserved the address 192.168.35.200 (ticket 16729).
+
+### 2026-12-16 (evening local / 2026-12-17 ~01:25 UTC): new VM surface-oi-01 built and serving (N3-N7 done); cutover N9 not started
+
+- **N3:** the owner set a strong `surface-oi` password (`passwd`). Hostname `surface-oi-01`, Ubuntu 26.04.1, 192.168.35.200/24 via .254, 116G root. Redash 302, Salesforce 200 from the VM.
+- **N4:** `_step39a_old_vm_inventory.sh` read-only on 172.26.37.20 (names/modes/units only, no values). Findings, used for the mapping in COMMAND_TO_PASTE.md:
+  - Workato leftovers on the old VM: `workato-agent` (enabled), `/etc/workato-agent`, apt `workato.list`, admin login `workato`.
+  - Keys on `workato`: the tunnel key (`permitopen=127.0.0.1:8443`, `/bin/false`), and the clone-push key (`from=10.213.213.0/24`, forced `surface-clone-push-gate`).
+  - 25 old app trees (r22-r47) plus `incoming-*`; firewall inactive; no cron; timers = health (2 min) + sf-refresh (10 min).
+- **Owner decisions:** Python 3.12.14 from source (not Ubuntu's Python); leave off the unused `sf-reader.pem` and the `surface-sf-reader`/`surface-redash-reader` groups.
+- **N5** `_step40a_newvm_base.sh`:
+  - The first run lost its SSH connection during apt ("client_loop: send disconnect: Connection reset"). Its `apt-get` stayed alive, waiting on a hidden prompt (the needrestart hook) with no terminal.
+  - The stuck run was stopped (only that process tree). The script gained `bg` (a transient systemd unit, log `/var/log/surface-newvm-n5.log`), `NEEDRESTART_MODE=l`, `dpkg --configure -a`; every ssh now uses `ServerAliveInterval=30`.
+  - Result:
+    - Python 3.12.14 from python.org, SHA-256 `5C8462AF...668E548A` matched. Missing optional modules: `_dbm`, `_tkinter`, `nis`.
+    - cryptography 46.0.7 / cffi 2.1.1 / pycparser 3.12 from the 37A wheels (hash-checked). AES-GCM OK under MemoryDenyWriteExecute.
+    - sf CLI 2.162.7 (SHA-256 from Salesforce's build manifest, matched); the old VM has 2.154.4.
+    - nginx 1.28.3 installed OFF.
+    - Service user `surface-onboarding` (nologin). No "workato" names in users, groups, units or sudoers.
+- **N6** `_step40b_newvm_release_and_config.sh stage`:
+  - The r47 build the old VM runs (`surface-onboarding-r47-120c313.tar.gz`, SHA-256 D797...EC2A): 500 members, no CR.
+  - Full suite **4397 OK (skipped=6)** in 286 s; accounts tests 24 OK; both guards passed.
+  - `app -> /opt/surface-onboarding/app-r47-120c313`.
+- **N7** `config`:
+  - Fresh proxy secret and accounts key (never printed).
+  - `snapshot.key` copied from the PC (scp to the admin's home, mode 600, installed 0640 root:surface-onboarding, upload deleted; `vm_snapshot.load_key` OK).
+  - `users.txt` (owner), approval marker.
+  - Self-signed cert, 365 days, SAN localhost/127.0.0.1/192.168.35.200, SHA-256 `42:C2:B7:CE:...:4C:D4`.
+  - Tunnel site 127.0.0.1:8443 and VPN sign-in site 192.168.35.200:8443 (the accounts template with the address rewritten, including the Origin/Referer maps). `lan-allow` = `10.213.213.0/24`. `nginx -t` ok.
+  - Dashboard unit plus self-heal and local-accounts drop-ins; health timer.
+- **N7** `account` + `start`:
+  - Fresh store: `mmachados` superadmin; `omri.haring` and `milton.viewer` viewers with temporary passwords (owner typed all passwords).
+  - Dashboard, nginx and the health timer enabled and started.
+  - VM checks: tunnel /login 200, / 303, direct 403, VPN-site-from-VM 403, POST /attended/validate 303.
+  - From the PC (VPN 10.213.213.13): `https://192.168.35.200:8443/login` 200, `/` 303, foreign-Origin POST 403, cert fingerprint matches.
+- **Not done / not verified:**
+  - No snapshot on the new VM yet: the dashboard has nothing to show until N9 (Salesforce sign-in + refresh, or the PC push).
+  - Browser sign-in on the new VM not tried by Claude.
+  - Not yet installed: the tunnel/clone-push keys and gate, the sf-login programs and the refresh timer (N8/N9).
+  - The old VM is unchanged and still serving.
+  - vCenter name still "CSEIL | surface-v35-test"; IT reservation of .200 (ticket 16729) still open.
+- **Resume here (next session; owner pauses 2026-12-16):**
+  1. **Owner browser test:** in an Incognito window, open `https://192.168.35.200:8443/` (accept the warning; certificate fingerprint starts `42:C2:B7:CE`).
+     - Sign in as `mmachados`: the dashboard opens with no data.
+     - Sign in as `milton.viewer`: it must ask for a new password, and the Change password form must work.
+  2. **N8 (Claude writes `_step40c`):**
+     - The PC's two public keys (`~/.surface-onboarding/vm_tunnel_ed25519.pub`, `clone_push_ed25519.pub`) with the same restrictions as on the old VM.
+     - Decide whether they go on `surface-oi` (as on `workato` today) or on a dedicated non-sudo login.
+     - Install `surface-clone-push-gate`/`-ingest` and a sudoers rule without "workato".
+     - Copy the step scripts from `/tmp/newvm-upload` to `/opt/surface-onboarding/ops`, since /tmp does not survive a reboot.
+  3. **N9 cutover (separate go):**
+     - Install `surface-sf-login`/`-logout` and the sf-refresh service + timer.
+     - The owner signs in to Salesforce on the new VM; the first refresh fills the snapshot.
+     - Repoint the PC tunnel/push/remote-start tasks and the 45 repo files that hard-code 172.26.37.20 (parameterise the host).
+     - Old VM timers off; keep the old VM until the new one has run a full day.
+  4. **Open items:**
+     - Rename the vCenter VM.
+     - IT reservation of .200 (ticket 16729).
+     - Send Omri his temporary password through an approved channel once N9 is done.
+     - Old-VM cleanup of `app-r47-staged-20261216` and `incoming-r47`.
+     - US clone push (proposed task).
+  - Every ssh: `-o ServerAliveInterval=30`. Long runs as a background unit (`bg`), because the VLAN 35 path dropped an idle session once.

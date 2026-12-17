@@ -1,3 +1,18 @@
+# NEW VM surface-oi-01 (192.168.35.200) - N3-N7 DONE 2026-12-16; next N8 access keys, then N9 cutover (separate go)
+
+The new VM serves the dashboard sign-in at https://192.168.35.200:8443/ (VPN 10.213.213.0/24). Certificate SHA-256 starts 42:C2:B7:CE.
+- It runs r47, with full suite 4397 OK on the new VM.
+- Accounts are new: mmachados (super admin), plus omri.haring and milton.viewer (temporary passwords).
+- It has NO data yet: no Salesforce sign-in and no PC push until N9. The old VM 172.26.37.20 is unchanged and still the live one.
+
+Read-only state of the new VM at any time (PC tab):
+```powershell
+ssh -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/newvm-upload/_step40b_newvm_release_and_config.sh check"
+```
+Turn the new VM's dashboard off again (undo of start): same command with `stop` instead of `check`.
+
+---
+
 # Release r46 + VM sign-in with dashboard accounts, for Omri as viewer (2026-12-16) - each step ONLY after your go
 
 What it does:
@@ -172,14 +187,35 @@ Choices:
     echo == python; /opt/surface-onboarding/runtime/python-3.12.14/bin/python3.12 -V
     echo == apt manual; apt-mark showmanual | tr "\n" " "; echo'
 
-## N5.. - build the new VM (Claude writes each script after N4; one go per step)
-N5 base: service user surface-onboarding, groups, Python 3.12.14 from source, sf CLI (hash-checked), nginx stopped.
-N6 secrets made fresh on the new VM: proxy-secret, TLS cert with SAN 192.168.35.200; snapshot.key copied from the PC (must match);
-   users.txt and htpasswd (you type passwords); lan-allow for the PC's VPN range.
-N7 release r45 from the PC tarball (ssh/scp to surface-oi@192.168.35.200, stage + activate scripts adapted for the new host/user).
-N8 dashboard + nginx + health timer on; check https://192.168.35.200:8443 and the tunnel. Salesforce refresh, clone push, remote start: OFF.
-N9 cutover (separate go): old VM timers off; PC tasks (tunnel, clone push, remote start) repointed to 192.168.35.200 and user surface-oi;
-   Salesforce sign-in on the new VM; then IT can retire or keep the old VM. Repo files with 172.26.37.20 updated in one commit.
+## N2/N3 DONE 2026-12-16 ~12:30 local: Ubuntu 26.04.1 LTS, surface-oi-01, 192.168.35.200, 116G root; owner set a strong surface-oi
+password; Redash 302, Salesforce 200. SSH host key ED25519 SHA256:ROY2YCEI5KcVtxDCpipjtrYoOKc7Fe/F+de9Ez2jz1c (checked on the console).
+## N4 DONE 2026-12-16 ~13:30 local: `_step39a_old_vm_inventory.sh` (read-only). Findings drive the mapping below.
+
+## Old VM -> new VM (no "workato" anywhere on the new VM)
+| Old (workato-opa-01, 172.26.37.20) | New (surface-oi-01, 192.168.35.200) |
+|---|---|
+| admin login `workato` (sudo) | `surface-oi` (sudo) |
+| workato-agent service, /etc/workato-agent, apt workato.list | NOT installed (Workato is no longer used) |
+| service user `surface-onboarding` (nologin) | same |
+| groups surface-sf-reader (sf-reader.pem, unused REST key), surface-redash-reader (deferred) | not created (clean; add when the integration user exists) |
+| Python 3.12.14 built from source in /opt/surface-onboarding/runtime + cryptography 46.0.7 wheels | same layout (decision: source build vs Ubuntu's Python) |
+| sf CLI 2.154.4 in /opt/surface-onboarding/sf-cli | same, hash-checked |
+| app releases r22..r47 + incoming-* | only r47 (from the PC tarball) |
+| nginx: tunnel 127.0.0.1:8443 + LAN 172.26.37.20:8443 (accounts template), self-signed TLS, proxy secret include, lan-allow 10.213.213.0/24 | same, LAN on 192.168.35.200:8443, new cert SAN, fresh proxy secret |
+| dashboard unit + self-heal + local-accounts drop-ins; health timer (2 min); sf-refresh timer (10 min) | same; sf-refresh timer OFF until cutover |
+| /usr/local/sbin surface-sf-login/logout, surface-clone-push-gate/ingest, sudoers surface-clone-push (user workato) | same, sudoers for surface-oi; clone push OFF until cutover |
+| authorized_keys (workato): tunnel key (port-forward 127.0.0.1:8443 only), clone-push key (from=10.213.213.0/24, forced command) | same two PC public keys for surface-oi |
+| /etc/surface-onboarding: proxy-secret, snapshot.key, accounts.key, users.txt, approved-* markers, sf-login-url | proxy-secret and accounts.key fresh; snapshot.key copied from the PC (must match); markers re-created |
+| accounts: mmachados, omri.haring, milton.viewer | fresh store; re-created with temporary passwords |
+| htpasswd (basic auth, unused since 37D) | not created |
+| firewall inactive | same for now (ufw is a separate decision) |
+
+## N5.. - build steps (Claude writes one script per step; one go each)
+N5 base: apt packages (nginx stopped, build deps), service user, folders, Python 3.12.14 + cryptography, sf CLI.
+N6 secrets and site: proxy secret, TLS cert (SAN 192.168.35.200), snapshot.key from the PC, nginx tunnel + LAN accounts sites, lan-allow.
+N7 release r47: stage (full suite) + activate; dashboard, health timer; accounts store, mmachados + viewers.
+N8 access: PC public keys for the tunnel and clone push on surface-oi; check https://192.168.35.200:8443 from the PC.
+N9 cutover (separate go): old VM timers off; PC tasks repointed to 192.168.35.200 / surface-oi; Salesforce sign-in on the new VM.
 
 ---
 
