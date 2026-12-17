@@ -3630,3 +3630,35 @@ and never saw or stored a password. Claude declined to capture or reuse the work
      - Old-VM cleanup of `app-r47-staged-20261216` and `incoming-r47`.
      - US clone push (proposed task).
   - Every ssh: `-o ServerAliveInterval=30`. Long runs as a background unit (`bg`), because the VLAN 35 path dropped an idle session once.
+
+### 2026-12-17 (morning local): handoff - new VM shows "No data published yet"; Salesforce history audit design; replies drafted (nothing sent or changed)
+
+- **Push verified:** `main` = `origin/main` = `d3e996b`.
+- **Owner browser check:**
+  - The sign-in on the new VM `https://192.168.35.200:8443/` works.
+  - The page shows "No data published yet". The old VM 172.26.37.20 shows data.
+- **Cause (from the code):** the new VM has neither data feed yet.
+  - PC push: there is no clone-push key, gate, ingest program, sudoers rule or marker on the new VM (that is N8). The `SurfaceOnboarding-CloneToVm` task still targets 172.26.37.20 as `workato`, and its task name is fixed.
+  - VM refresh: no sf-login programs or sf-refresh timer (that is N9).
+  - Fix route: `_step40c` (N8), then one manual `run_clone_push.ps1 -VmHost 192.168.35.200 -User <push login> -PushSnapshot`. Details: docs/70 §2.
+- **Before replying:** owner rule: fix the missing data before replying to IT (ticket 16729; Rotem asked "Any update?" on 2026-12-17) and before giving Omri his account. Both drafts are in docs/70 §4/§5.
+- **Salesforce Customer Onboarding History audit (dashboard vs direct Salesforce):**
+  - An expert planning agent reviewed docs/69 §3 against the code; Claude spot-checked the line references.
+  - Main corrections:
+    - The write ID must be new on **every update**, because history makes no row for an unchanged value.
+    - Change Source becomes Text(80) set by the Flow, so every save makes a row.
+    - The Flow also watches Approval Status. No production path writes it, so "Pending -> Approved" is done in Salesforce.
+    - No Long Text. Mind the 20-field tracking limit.
+    - A session-based permission set needs an ECA sign-in (`--client-id`).
+  - Code plan: flag `SURFACE_SF_AUDIT_FIELDS=off|require` (default off, commands byte-identical), with new pure modules `salesforce_audit_stamp.py` and `co_history_audit.py`.
+  - `/prod/approvals?co=` gets a read-only history panel, with an interim "probable" matching mode.
+  - Remove the CO-0741 pilot write route.
+  - Full plan, ask list and order: docs/70 §3.
+- **Resume here (next session):**
+  1. Claude writes `_step40c_newvm_keys_and_push_gate.sh`: gate, ingest, sudoers, the clone-push and tunnel keys on a non-sudo `surface-push` login, the marker, and ops copies. The owner runs it.
+  2. One manual push to the new VM. The owner checks for data. Then `milton.viewer` must ask for a new password, and the change must work.
+  3. Optionally, a second push task for the new host until N9: `register_clone_push_task.ps1` needs a task-name parameter.
+  4. The owner sends the reply to Rotem (docs/70 §4).
+  5. Omri: check his VPN path (only IT-confirmed ranges go in `lan-allow`). Send the temporary password through an approved channel, then the update (docs/70 §5).
+  6. Audit code steps 1-3 of docs/70 §3.4 (local only, flag off). The first live history read needs an owner go.
+  7. N9 cutover (separate go).
