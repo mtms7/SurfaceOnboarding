@@ -11768,7 +11768,11 @@ def _pcr_case3_edit(page: Any, guard: Any, intended: dict[str, Any], expected_ro
     try:
         stage["at"] = "scan_lookup"
         control = _pdr_advanced_text(page, label)
-        if control is None:  # open "Advanced options" (one or two sections) until the duration control shows
+        # Owner request 2026-12-18 (max scan field): the CE-only Edit form has no Maximum scan Duration even with "Advanced
+        # options" open (CO-0843, 2026-11-13) and its own value is already 24, so a CE-only edit no longer clicks "Advanced
+        # options" at all: that click was the only step left that could stop it (CO-0895 timed out there behind the operator
+        # list). Case 3 (90 h) still opens it; the re-read after the save stays strict for both.
+        if control is None and hours != edit.CE_ONLY_SCAN_HOURS:  # open "Advanced options" (one or two sections) until the duration control shows
             expanders = page.get_by_text(production_dry_run.ADVANCED_BUTTON_TEXT, exact=True)
             for index in range(min(expanders.count(), 2)):
                 stage["at"] = "advanced_click_" + str(index + 1)

@@ -266,6 +266,43 @@ class OperatorPickDiagnosticsTests(unittest.TestCase):
         self.assertEqual(diag["menu_close"], "blur_failed_AttributeError_title_clicked")
 
 
+class CeOnlyScanFieldTests(unittest.TestCase):
+    """Owner request 2026-12-18: the CE-only Edit form has no Maximum scan Duration (its own value is 24), so a CE-only edit
+    never clicks "Advanced options"; Case 3 (90 h) still does."""
+
+    def run_until_record(self, hours, advanced_error):
+        diag: dict[str, str] = {}
+        records = []
+
+        def record(result):
+            records.append(result)
+            raise OSError("stop here: nothing is saved in this test")
+
+        page = EditPage(advanced_error=advanced_error)
+        with mock.patch.object(runner, "_pdr_reader", return_value=SimpleNamespace(readback=lambda _n: {})), \
+                mock.patch("integration.onboarding.production_case3_edit.before_edit", return_value="ok"), \
+                mock.patch.object(runner, "_open_row_action"), \
+                mock.patch.object(runner, "_pcr_pick_operator", return_value=(None, "edit_operator_not_found")), \
+                mock.patch.object(runner, "_pdr_advanced_text", return_value=None), \
+                mock.patch.object(runner, "_pcr_selected_operators", return_value=[]), \
+                mock.patch.object(runner, "_spycloud_cancel", return_value=True):
+            result = runner._pcr_case3_edit(page, SimpleNamespace(), INTENDED, {}, ACCOUNT_ID, "Ana Perez Operator",
+                                            record, diag, hours)
+        return result, diag, records
+
+    def test_ce_only_never_clicks_advanced_options_and_reaches_the_save_step(self):
+        result, diag, records = self.run_until_record(24, AssertionError("Advanced options must not be clicked"))
+        self.assertEqual(diag["scan_control"], "absent_form_default")
+        self.assertEqual(records, ["write_started"])  # got past the scan step to the one Confirm (stopped there by the test)
+        self.assertEqual(result, "edit_record_failed")
+
+    def test_case3_still_opens_advanced_options_and_stops_without_the_field(self):
+        result, diag, records = self.run_until_record(90, None)
+        self.assertEqual(result, "edit_scan_control_absent")
+        self.assertEqual(diag["stop_stage"], "scan_lookup_after_1")
+        self.assertEqual(records, [])
+
+
 class MenuOpenStopsTheEditTests(unittest.TestCase):
     def test_an_open_list_stops_before_advanced_options_is_clicked(self):
         page = EditPage(advanced_error=AssertionError("Advanced options must not be clicked"))
