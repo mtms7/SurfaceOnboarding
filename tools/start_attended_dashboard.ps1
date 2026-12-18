@@ -41,7 +41,12 @@ param(
     [switch]$NoBrowser,
     [switch]$ProductionSessions,
     [switch]$RemoteStart,
-    [string]$VmHost = '172.26.37.20',
+    [string]$VmHost = '192.168.35.200',  # the new VM surface-oi-01 since 2026-12-17 (old VM: -VmHost 172.26.37.20 -VmUser workato)
+    [string]$VmUser = 'surface-push',
+    # -RemoteStart: who may ask from the VM. Empty = -AllowedUser. With dashboard accounts this is the super admin's USERNAME
+    # (the VM sign-in, e.g. mmachados). No sign-in on this PC dashboard is needed (owner decision 2026-12-17); SSO and MFA stay in
+    # the fresh BackOffice window on this PC.
+    [string]$RemoteStartOperator = '',
     [int]$Port = 8012,
     [string]$TargetOrg = 'surface-onboarding',
     [string]$ExpectedOrgId = '',
@@ -222,12 +227,13 @@ if ($ProductionSessions) {
 }
 if ($RemoteStart) {
     $env:SURFACE_ONBOARDING_REMOTE_START = '1'
-    $env:SURFACE_ONBOARDING_REMOTE_START_OPERATOR = $AllowedUser
+    $env:SURFACE_ONBOARDING_REMOTE_START_OPERATOR = $(if ($RemoteStartOperator) { $RemoteStartOperator } else { $AllowedUser })
     $env:SURFACE_REMOTE_START_VM_HOST = $VmHost
+    $env:SURFACE_REMOTE_START_VM_USER = $VmUser
     $env:SURFACE_REMOTE_START_PUSH_KEY = (Join-Path $env:USERPROFILE '.surface-onboarding\clone_push_ed25519')
     $env:SURFACE_REMOTE_START_HMAC_KEY = (Join-Path $env:USERPROFILE '.surface-onboarding\snapshot.key')
 } else {
-    foreach ($name in 'SURFACE_ONBOARDING_REMOTE_START', 'SURFACE_ONBOARDING_REMOTE_START_OPERATOR', 'SURFACE_REMOTE_START_VM_HOST',
+    foreach ($name in 'SURFACE_ONBOARDING_REMOTE_START', 'SURFACE_ONBOARDING_REMOTE_START_OPERATOR', 'SURFACE_REMOTE_START_VM_HOST', 'SURFACE_REMOTE_START_VM_USER',
                       'SURFACE_REMOTE_START_PUSH_KEY', 'SURFACE_REMOTE_START_HMAC_KEY') {
         Remove-Item "Env:$name" -ErrorAction SilentlyContinue
     }

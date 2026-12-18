@@ -182,6 +182,37 @@ class PcAcceptanceTests(unittest.TestCase):
         self.assertEqual(set(data["seen"][0]), {"nonce", "co_reference", "accepted_at"})
 
 
+class DashboardUsernameTests(unittest.TestCase):
+    """Owner report 2026-12-17: the VM sign-in is a dashboard username (mmachados), not an SSO e-mail."""
+
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.state = Path(self._temp.name)
+
+    def test_a_username_may_request_and_is_carried_to_the_pc(self):
+        code, request = ask(self.state, "CO-0906", "mmachados", NOW)
+        self.assertEqual(code, "requested")
+        self.assertEqual(request["requested_by"], "mmachados")
+        line = rs.deliver(self.state, NOW)
+        parsed = rs.parse_reply(line)
+        self.assertIsNotNone(parsed, line)
+        self.assertEqual((parsed.co_reference, parsed.requested_by), ("CO-0906", "mmachados"))
+
+    def test_odd_identities_are_still_refused(self):
+        for who in ("", "MMachados", "a", "mm", "x" * 40, "mmachados; rm", "mmachados owner@example.test", "../x"):
+            self.assertEqual(ask(self.state, "CO-0906", who, NOW)[0], "bad_operator", who)
+
+    def test_pc_config_takes_a_username_and_defaults_to_the_new_vm_login(self):
+        tmp = self.state
+        (tmp / "k").write_bytes(KEY); (tmp / "p").write_text("x", encoding="utf-8")
+        env = {rs.ENABLE_ENV: "1", rs.OPERATOR_ENV: "mmachados", rs.PUSH_KEY_ENV: str(tmp / "p"),
+               rs.HMAC_KEY_ENV: str(tmp / "k"), rs.HOST_ENV: "192.168.35.200"}
+        config = rs.PcConfig.from_env(env)
+        self.assertEqual((config.operator, config.host, config.user), ("mmachados", "192.168.35.200", "surface-push"))
+        self.assertEqual(rs.PcConfig.from_env({**env, rs.USER_ENV: "workato"}).user, "workato")
+
+
 class ConfigAndPollTests(unittest.TestCase):
     def setUp(self):
         self._temp = tempfile.TemporaryDirectory()
@@ -215,7 +246,7 @@ class ConfigAndPollTests(unittest.TestCase):
         self.assertEqual(result.co_reference, "CO-0812")
         self.assertEqual(vs.verify_bundle(seen["data"], KEY).manifest["producer"], vs.REMOTE_POLL_PRODUCER)
         joined = " ".join(seen["argv"])
-        for needle in ("BatchMode=yes", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes", "clone-push", OWNER.split("@")[0] if False else "workato@172.26.37.20"):
+        for needle in ("BatchMode=yes", "IdentitiesOnly=yes", "StrictHostKeyChecking=yes", "clone-push", "surface-push@172.26.37.20"):
             self.assertIn(needle, joined)
         self.assertNotIn(KEY.decode(), joined)
 

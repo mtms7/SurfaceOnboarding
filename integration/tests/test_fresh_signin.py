@@ -105,7 +105,7 @@ class RemoteLaunchCarriesTheSwitchTests(unittest.TestCase):
             return "launched"
 
         row = {"LastModifiedDate": "2026-10-27T10:00:00.000+0000"}
-        with patch.object(dashboard, "vm_mode", return_value=False), patch.object(dashboard, "_owner_session_live", return_value=True), \
+        with patch.object(dashboard, "vm_mode", return_value=False), patch.object(dashboard, "approval_identity", side_effect=lambda o: o), \
                 patch.object(dashboard, "detail_row", return_value=row), patch.object(dashboard, "_create_ui_inputs", return_value="I"), \
                 patch.object(create_ui, "remote_start_values", return_value=({"reference": "CO-0812", "nonce": "t"}, "")), \
                 patch.object(create_ui, "handle_create_post", side_effect=fake_post):

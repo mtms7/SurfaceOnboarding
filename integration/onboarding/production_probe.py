@@ -160,6 +160,22 @@ def is_authenticated(path: object, snapshot: object) -> bool:
     return (isinstance(tables, int) and tables > 0) or (isinstance(navs, int) and navs > 0) or any(texts)
 
 
+# Owner report 2026-12-18 (CO-0906, VM start): a FRESH sign-in window lands on the Surface app (/dashboard) after SSO, not on
+# BackOffice, so the wait never passed until the owner typed the Tenant Management address by hand. Any path that may be part
+# of the sign-in flow itself is never left (no navigation mid-SSO).
+_SIGN_IN_FLOW_WORDS = ("login", "logout", "auth", "callback", "sso", "saml", "oauth", "signin", "sign-in", "mfa", "otp")
+
+
+def signed_in_outside_backoffice(path: object, snapshot: object) -> bool:
+    """Signed in to the app on the production origin but on a page outside /backoffice (e.g. /dashboard after SSO).
+
+    ``path`` is "" for any other origin (the SSO provider). Same page markers as ``is_authenticated``. Reads only."""
+    low = path.casefold() if isinstance(path, str) else ""
+    if not low.startswith("/") or low.startswith("/backoffice") or any(word in low for word in _SIGN_IN_FLOW_WORDS):
+        return False
+    return is_authenticated("/backoffice", snapshot)  # the page-marker rule, with the path rule already decided above
+
+
 def wait_for_login(poll: Any, timeout_seconds: float, *, stable: int = LOGIN_STABLE_POLLS, interval: float = 1.0,
                    now: Any = None, sleeper: Any = None, say: Any = print) -> bool:
     """Poll (path, snapshot) until authenticated on `stable` consecutive polls; False after the timeout. Reads only."""

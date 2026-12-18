@@ -3362,10 +3362,18 @@ QUIET_CHROME_FLAGS = ("--window-position=-2400,-2400", "--disable-renderer-backg
                       "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows")
 
 
-def automation_chrome_args(executable: str, profile_dir: Path, quiet: bool = False) -> list[str]:
-    """The automation Chrome command line (pure); ``quiet`` adds the off-screen, no-throttling flags."""
+# Owner report 2026-12-18 (CO-0906, VM start): a brand-new temporary profile has no saved window size, so Chrome opened a small
+# window where the tenant table needed a horizontal scrollbar, and the operator edit stopped at its first row click. A fresh
+# (non-persisted) window now opens at about the size the persisted production window keeps (about 1240 x 780) or larger.
+FRESH_WINDOW_FLAGS = ("--window-size=1440,960",)
+
+
+def automation_chrome_args(executable: str, profile_dir: Path, quiet: bool = False, fresh: bool = False) -> list[str]:
+    """The automation Chrome command line (pure); ``quiet`` adds the off-screen, no-throttling flags; ``fresh`` (a temporary
+    profile with no saved window size) adds a fixed window size."""
     return [executable, f"--user-data-dir={profile_dir}", "--remote-debugging-port=0",
-            "--no-first-run", "--no-default-browser-check", *(QUIET_CHROME_FLAGS if quiet else ()), ANCHOR_TAB_URL]
+            "--no-first-run", "--no-default-browser-check", *(FRESH_WINDOW_FLAGS if fresh else ()),
+            *(QUIET_CHROME_FLAGS if quiet else ()), ANCHOR_TAB_URL]
 
 
 def _launch_automation_chrome(executable: str, profile_dir: Path, persist: bool) -> tuple[Any, int | None]:
@@ -3389,7 +3397,7 @@ def _launch_automation_chrome(executable: str, profile_dir: Path, persist: bool)
     if persist and os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     chrome_proc = subprocess.Popen(
-        automation_chrome_args(executable, profile_dir, os.environ.get("SURFACE_AUTOMATION_QUIET") == "1"),
+        automation_chrome_args(executable, profile_dir, os.environ.get("SURFACE_AUTOMATION_QUIET") == "1", fresh=not persist),
         **kwargs,
     )
     deadline = monotonic() + BROWSER_LAUNCH_SECONDS
@@ -9316,11 +9324,45 @@ class _BackOfficeAuthWatch:
             pass
 
 
-def _backoffice_signed_in_poll(page: Any, watch: _BackOfficeAuthWatch) -> Any:
-    """``wait_for_login``'s poll: the page's sign-in snapshot, counted only while its own auth calls answered 200."""
+BACKOFFICE_RETURN_STABLE = 2  # polls (about 1 s apart) signed in outside /backoffice before the window is sent back
+BACKOFFICE_RETURN_SECONDS = 20.0  # at most one such navigation this often
+
+
+class _BackOfficeReturn:
+    """Owner report 2026-12-18 (CO-0906): after SSO + MFA in a fresh window the app lands on /dashboard, and the wait needs a
+    BackOffice page. Once the page reads as signed in outside /backoffice on consecutive polls, the SAME tab is sent to the run's
+    own start URL (a GET of the exact production Tenant Management address, as the first ``page.goto``). Nothing is typed or
+    clicked; a page in the sign-in flow is never left (``production_probe.signed_in_outside_backoffice``)."""
+
+    def __init__(self, page: Any, url: str, clock: Any = monotonic) -> None:
+        self.page, self.url, self.clock = page, url, clock
+        self.run, self.sent = 0, 0
+        self._sent_at: float | None = None
+
+    def see(self, path: str, snapshot: Any) -> None:
+        if not production_probe.signed_in_outside_backoffice(path, snapshot):
+            self.run = 0
+            return
+        self.run += 1
+        now = self.clock()
+        if self.run < BACKOFFICE_RETURN_STABLE or (self._sent_at is not None and now - self._sent_at < BACKOFFICE_RETURN_SECONDS):
+            return
+        self._sent_at, self.run = now, 0
+        self.sent += 1
+        try:
+            self.page.goto(self.url, wait_until="domcontentloaded", timeout=30_000)
+        except Exception:
+            pass  # the wait keeps polling; the owner can still open Tenant Management by hand
+
+
+def _backoffice_signed_in_poll(page: Any, watch: _BackOfficeAuthWatch, back: _BackOfficeReturn | None = None) -> Any:
+    """``wait_for_login``'s poll: the page's sign-in snapshot, counted only while its own auth calls answered 200. With ``back``,
+    a signed-in page outside BackOffice (the app's /dashboard after SSO) is sent to Tenant Management."""
     def poll() -> tuple[str, Any]:
         path, snapshot = _probe_snapshot(page)
         if not production_probe.is_authenticated(path, snapshot):
+            if back is not None:
+                back.see(path, snapshot)
             return path, snapshot
         if watch.accepts():
             return path, snapshot
@@ -9330,9 +9372,10 @@ def _backoffice_signed_in_poll(page: Any, watch: _BackOfficeAuthWatch) -> Any:
     return poll
 
 
-def _backoffice_signed_in(page: Any, watch: _BackOfficeAuthWatch, timeout_seconds: float, say: Any = print) -> bool:
+def _backoffice_signed_in(page: Any, watch: _BackOfficeAuthWatch, timeout_seconds: float, say: Any = print,
+                         back: _BackOfficeReturn | None = None) -> bool:
     """Signed in on 3 consecutive polls AND the page's own auth calls answered 200 (or it made none; bounded wait)."""
-    return (production_probe.wait_for_login(_backoffice_signed_in_poll(page, watch), timeout_seconds, say=say)
+    return (production_probe.wait_for_login(_backoffice_signed_in_poll(page, watch, back), timeout_seconds, say=say)
             and production_probe.is_authenticated(*_probe_snapshot(page)) and watch.accepts())
 
 
@@ -10388,7 +10431,7 @@ def _pdr_browser_page(target: RunTarget, wait_seconds: float):
             page.goto(url, wait_until="domcontentloaded", timeout=30_000)
             page.bring_to_front()
             print("Sign in with SSO and MFA in the window titled app.pentera.io; waiting up to 15 minutes", flush=True)
-            if not _backoffice_signed_in(page, watch, wait_seconds):
+            if not _backoffice_signed_in(page, watch, wait_seconds, back=_BackOfficeReturn(page, url)):
                 raise RuntimeError("production_dry_run_login_timeout")
             yield page
         finally:
@@ -11665,6 +11708,16 @@ def _pcr_case3_edit(page: Any, guard: Any, intended: dict[str, Any], expected_ro
             diag["stop_stage"] = stage["at"]
             if exc is not None:
                 diag["stop_error"] = _pcr_error_word(exc)
+                # Owner request 2026-12-18 (CO-0906 stopped at open_row with no detail): which of the row / menu / Edit
+                # clicks failed and the row and menu-button COUNTS _open_row_action attached (fixed words and integers only).
+                click = getattr(exc, "row_action_stage", None)
+                if click in ("row", "menu", "item"):
+                    diag["stop_row_click"] = click
+                counts = getattr(exc, "row_action_counts", None)
+                if isinstance(counts, dict):
+                    for key in ("rows", "matching_rows", "menu_buttons"):
+                        if type(counts.get(key)) is int:
+                            diag["stop_" + key] = str(counts[key])
             try:
                 diag.update({"stop_" + key: value for key, value in _pcr_edit_snapshot(page).items()})
             except Exception:

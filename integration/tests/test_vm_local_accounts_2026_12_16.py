@@ -246,6 +246,54 @@ class VmLocalSignInTests(VmLocalAccountsCase):
             self.assertNotIn("through your SSH tunnel", panel)
 
 
+class VmLocalRemoteStartTests(VmLocalAccountsCase):
+    """Owner report 2026-12-17 (CO-0906): with VM sign-in the owner is the username, and the VM onboarding button must work."""
+
+    def setUp(self):
+        super().setUp()
+        state = tempfile.TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        self.state = Path(state.name)
+        row = {"Name": "CO-0906", "Onboarding_Approval_Status__c": "Approved", "LastModifiedDate": "2026-12-17T21:50:00.000+0000"}
+        for target, value in (("detail_row", row), ("remote_start_problem", None)):
+            patcher = patch.object(dashboard, target, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def switched_on(self, owner=SUPER):
+        from integration.onboarding import remote_start
+        return patch.dict(os.environ, {remote_start.ENABLE_ENV: "1", remote_start.OWNER_ENV: owner,
+                                       "SURFACE_ONBOARDING_STATE_DIR": str(self.state)})
+
+    def ask(self, cookie):
+        return self.form_post(dashboard.REMOTE_START_PATH, b"reference=CO-0906", cookie)
+
+    def request_file(self):
+        from integration.onboarding import remote_start
+        return self.state / remote_start.REQUEST_FILE
+
+    def test_the_super_admin_username_can_ask_and_the_request_names_that_account(self):
+        import json
+        admin = _session_cookie(self.sign_in(SUPER, GOOD)[1])
+        with self.switched_on():
+            self.assertTrue(dashboard.vm_remote_start_enabled())
+            status, headers, _ = self.ask(admin)
+        self.assertEqual(status, 303, headers)
+        self.assertIn("/co/CO-0906", headers.get("Location", ""))
+        request = json.loads(self.request_file().read_text(encoding="utf-8"))
+        self.assertEqual((request["co_reference"], request["requested_by"]), ("CO-0906", SUPER))
+
+    def test_other_accounts_and_the_switch_off_cannot_ask(self):
+        operator = _session_cookie(self.sign_in(OPERATOR, TEMP)[1])
+        with self.switched_on():
+            status, _, body = self.ask(operator)
+        self.assertEqual(status, 403)
+        self.assertIn("not_the_owner", body)
+        admin = _session_cookie(self.sign_in(SUPER, GOOD)[1])
+        self.assertEqual(self.ask(admin)[0], 403)  # switch off: the POST stays refused
+        self.assertFalse(self.request_file().exists())
+
+
 class VmStripKeepsOnlyTheAccountFormTests(unittest.TestCase):
     PAGE = ("<form method='post' action='/attended/validate'><button>Validate</button></form>"
             "<form method='post' action='" + dashboard.ACCOUNT_PASSWORD_PATH + "' class='stack-form'>"

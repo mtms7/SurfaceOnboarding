@@ -117,6 +117,24 @@ class ChromeArgsTests(unittest.TestCase):
         self.assertEqual(runner.ANCHOR_TAB_URL, args[-1])
 
 
+    def test_a_fresh_profile_gets_a_fixed_window_size_and_a_persisted_one_keeps_its_own(self):
+        # 2026-12-18 CO-0906: the fresh VM-started window opened small and the row click timed out.
+        fresh = runner.automation_chrome_args("chrome.exe", Path("prof"), fresh=True)
+        self.assertIn("--window-size=1440,960", fresh)
+        self.assertEqual(runner.ANCHOR_TAB_URL, fresh[-1])
+        self.assertFalse(any(a.startswith("--window-size") for a in runner.automation_chrome_args("chrome.exe", Path("prof"))))
+
+    def test_the_launch_passes_fresh_for_a_non_persisted_profile(self):
+        from unittest import mock
+        seen = []
+        with mock.patch.object(runner.subprocess, "Popen", side_effect=lambda args, **kw: seen.append(args) or object()), \
+                mock.patch.object(runner, "_verified_automation_port", return_value=1234):
+            runner._launch_automation_chrome("chrome.exe", Path("prof"), persist=False)
+            runner._launch_automation_chrome("chrome.exe", Path("prof"), persist=True)
+        self.assertIn("--window-size=1440,960", seen[0])
+        self.assertNotIn("--window-size=1440,960", seen[1])
+
+
 class DashboardBarTests(unittest.TestCase):
     RECORD = {"source_revision": "r1", "started_on": "2026-10-08T10:00:00"}
 

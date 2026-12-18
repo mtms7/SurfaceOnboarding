@@ -1,3 +1,58 @@
+# r50 for the new VM 2026-12-18: the VM button reads "Onboard in production" (no "on my PC" wording); uploaded to /tmp/r50-upload
+
+Release surface-onboarding-r50-b7c46fa.tar.gz, SHA-256 906BD3EB66BAD904DC09B5BF311ACA6430D02656DA88E02DF99660607920CB0E (checked on the VM).
+
+1. Stage (PC tab; key in the agent, then sudo; about 5 min, runs in the background, nothing activated):
+```powershell
+ssh -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r50-upload/_step44_newvm_r50.sh stage"
+```
+2. Activate (PC tab; only after "STAGED"; restarts only the VM dashboard, you sign in to the VM page again):
+```powershell
+ssh -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r50-upload/_step44_newvm_r50.sh activate"
+```
+3. Check the button is still switched on (PC tab):
+```powershell
+ssh -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r49-upload/_step43b_newvm_remote_start_switch.sh status"
+```
+Undo (PC tab):
+```powershell
+ssh -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r50-upload/_step44_newvm_r50.sh rollback"
+```
+
+---
+
+# r49 LIVE on the new VM 2026-12-17 22:49 UTC: "Start onboarding on my PC" is ON for mmachados; PC dashboard restarted with remote start
+
+Use (since 23:07 UTC, no PC dashboard sign-in needed): VM page CO-x -> "Start onboarding on my PC" -> SSO + MFA in the BackOffice window that opens on the PC. The PC dashboard must be running with -RemoteStart (command below).
+
+Status (PC tab; key in the agent, then sudo):
+```powershell
+ssh -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r49-upload/_step43b_newvm_remote_start_switch.sh status"
+```
+Turn the VM button off (PC tab):
+```powershell
+ssh -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r49-upload/_step43b_newvm_remote_start_switch.sh off"
+```
+Restart the PC dashboard with remote start (PC tab; also after a reboot):
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "C:/Users/Milton Stevenson/Documents/Surface/Workato/tools/start_attended_dashboard.ps1" -Restart -ProductionSessions -PythonPath "C:/Users/Milton Stevenson/Documents/Surface/Workato/.venv-renewal-playwright/Scripts/python.exe" -RemoteStart -RemoteStartOperator mmachados
+```
+
+---
+
+# r48 LIVE on the new VM 2026-12-17 22:23 UTC (CO page links "Open this CO on my PC"); US clone collected by the VM (40G, 22:24 UTC)
+
+Status (PC tab; key in the agent, then sudo):
+```powershell
+ssh -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r48-upload/_step42_newvm_r48.sh check"
+```
+```powershell
+ssh -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/newvm-upload/_step40g_newvm_redash_us_collector.sh check"
+```
+Undo r48: the first with `rollback`. Undo the US collector: the second with `revert`. (/tmp is cleared at reboot: upload the scripts again first.)
+
+---
+
 # N9 DONE 2026-12-17 21:49 UTC: the old VM runs nothing of ours (workato-agent stopped too). Left: power it off in vCenter / IT, tell Rotem
 
 Undo the agent stop (PC tab; workato password, then sudo):

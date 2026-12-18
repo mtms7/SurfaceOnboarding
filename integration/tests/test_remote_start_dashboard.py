@@ -73,7 +73,7 @@ class PcStartTests(unittest.TestCase):
             return "launched"
 
         row = {"LastModifiedDate": "2026-10-27T10:00:00.000+0000"}
-        with patch.object(dashboard, "vm_mode", return_value=False), patch.object(dashboard, "_owner_session_live", return_value=True), \
+        with patch.object(dashboard, "vm_mode", return_value=False), patch.object(dashboard, "approval_identity", side_effect=lambda o: o), \
                 patch.object(dashboard, "detail_row", return_value=row), \
                 patch.object(dashboard, "_create_ui_inputs", return_value="INPUTS") as make_inputs, \
                 patch.object(create_ui, "remote_start_values", return_value=({"reference": "CO-0812", "nonce": "t"}, "")), \
@@ -87,7 +87,7 @@ class PcStartTests(unittest.TestCase):
     def test_it_refuses_on_the_vm_and_never_calls_the_create_when_a_gate_says_no(self):
         with patch.object(dashboard, "vm_mode", return_value=True):
             self.assertEqual(dashboard._start_remote_create("CO-0812", "owner@example.test", "x"), "vm_read_only")
-        with patch.object(dashboard, "vm_mode", return_value=False), patch.object(dashboard, "_owner_session_live", return_value=True), \
+        with patch.object(dashboard, "vm_mode", return_value=False), patch.object(dashboard, "approval_identity", side_effect=lambda o: o), \
                 patch.object(dashboard, "detail_row", return_value={"LastModifiedDate": "x"}), \
                 patch.object(dashboard, "_create_ui_inputs", return_value="INPUTS"), \
                 patch.object(create_ui, "remote_start_values", return_value=(None, "approval_expired")), \
@@ -96,22 +96,79 @@ class PcStartTests(unittest.TestCase):
         post.assert_not_called()
 
     def test_a_salesforce_read_failure_is_a_refusal_not_a_crash(self):
-        with patch.object(dashboard, "vm_mode", return_value=False), patch.object(dashboard, "_owner_session_live", return_value=True), \
+        with patch.object(dashboard, "vm_mode", return_value=False), patch.object(dashboard, "approval_identity", side_effect=lambda o: o), \
                 patch.object(dashboard, "detail_row", side_effect=dashboard.ReadUnavailable()):
             self.assertEqual(dashboard._start_remote_create("CO-0812", "owner@example.test", "x"), "salesforce_unavailable")
 
     def test_a_changed_revision_or_a_missing_dashboard_sign_in_stops_it_before_any_gate(self):
-        with patch.object(dashboard, "vm_mode", return_value=False), patch.object(dashboard, "_owner_session_live", return_value=True), \
+        with patch.object(dashboard, "vm_mode", return_value=False), patch.object(dashboard, "approval_identity", side_effect=lambda o: o), \
                 patch.object(dashboard, "detail_row", return_value={"LastModifiedDate": "2026-10-27T11:00:00.000+0000"}), \
                 patch.object(create_ui, "remote_start_values") as values:
             self.assertEqual(dashboard._start_remote_create("CO-0812", "owner@example.test", "2026-10-27T10:00:00.000+0000"),
                              "revision_changed")
             self.assertEqual(dashboard._start_remote_create("CO-0812", "owner@example.test", ""), "revision_changed")
         values.assert_not_called()
-        with patch.object(dashboard, "vm_mode", return_value=False), patch.object(dashboard, "_owner_session_live", return_value=False), \
+        # Owner decision 2026-12-17: no PC dashboard sign-in is needed, but the requester must map to the owner's e-mail
+        # (an account that is not the enabled super admin keeps its username and is refused before any read).
+        with patch.object(dashboard, "vm_mode", return_value=False), patch.object(dashboard, "approval_identity", side_effect=lambda o: o), \
                 patch.object(dashboard, "detail_row") as read:
-            self.assertEqual(dashboard._start_remote_create("CO-0812", "owner@example.test", "x"), "dashboard_not_signed_in")
+            self.assertEqual(dashboard._start_remote_create("CO-0812", "john.ostrander", "x"), "owner_not_recognised")
+            self.assertEqual(dashboard._start_remote_create("CO-0812", "", "x"), "owner_not_recognised")
         read.assert_not_called()
+
+    def test_no_pc_dashboard_session_is_needed_for_the_mapped_owner(self):
+        row = {"LastModifiedDate": "2026-12-17T21:50:00.000+0000"}
+        with patch.dict(dashboard._dashboard_sessions, {}, clear=True), patch.object(dashboard, "vm_mode", return_value=False), \
+                patch.object(dashboard, "login_required", return_value=True), \
+                patch.object(dashboard, "approval_identity", return_value="owner@example.test") as identity, \
+                patch.object(dashboard, "detail_row", return_value=row), \
+                patch.object(dashboard, "_salesforce_ready_for_create", return_value=True), \
+                patch.object(dashboard, "_create_ui_inputs", return_value="INPUTS"), \
+                patch.object(create_ui, "remote_start_values", return_value=({"reference": "CO-0906"}, "")), \
+                patch.object(create_ui, "handle_create_post", return_value="launched"):
+            self.assertEqual(dashboard._start_remote_create("CO-0906", "mmachados", "2026-12-17T21:50:00.000+0000"), "launched")
+        identity.assert_called_with("mmachados")
+
+    def _remote_with_salesforce(self, ready_before, probe):
+        row = {"LastModifiedDate": "2026-12-17T21:50:00.000+0000"}
+        with patch.object(dashboard, "vm_mode", return_value=False), \
+                patch.object(dashboard, "approval_identity", return_value="owner@example.test"), \
+                patch.object(dashboard, "detail_row", return_value=row), \
+                patch.object(dashboard, "_salesforce_ready_for_create", return_value=ready_before), \
+                patch.object(dashboard, "probe_salesforce_readiness", side_effect=probe) as probed, \
+                patch.object(dashboard, "_create_ui_inputs", return_value="INPUTS") as inputs, \
+                patch.object(create_ui, "remote_start_values", return_value=(None, "salesforce_session_not_ready")):
+            code = dashboard._start_remote_create("CO-0906", "mmachados", "2026-12-17T21:50:00.000+0000")
+        return code, probed, inputs
+
+    def test_a_vm_request_after_a_restart_runs_the_read_only_salesforce_check_first(self):
+        # 2026-12-18 CO-0906: readiness is memory-only, so after a restart the state was "not signed in" and the VM click was
+        # refused although the CLI login worked. The request now runs the Sign in button's read-only org check before the gates.
+        calls = []
+        code, probed, inputs = self._remote_with_salesforce(False, lambda: calls.append("probe"))
+        probed.assert_called_once_with()
+        inputs.assert_called_once()  # the gates still run (and still refuse when the check did not make it READY)
+        self.assertEqual(code, "salesforce_session_not_ready")
+
+    def test_no_probe_when_salesforce_is_already_ready(self):
+        _, probed, _ = self._remote_with_salesforce(True, None)
+        probed.assert_not_called()
+
+    def test_a_crashing_probe_fails_closed_through_the_gate(self):
+        def boom():
+            raise RuntimeError("cli exploded")
+        code, probed, _ = self._remote_with_salesforce(False, boom)
+        probed.assert_called_once_with()
+        self.assertEqual(code, "salesforce_session_not_ready")
+
+    def test_no_probe_for_a_refused_or_changed_request(self):
+        with patch.object(dashboard, "vm_mode", return_value=False), \
+                patch.object(dashboard, "approval_identity", return_value="owner@example.test"), \
+                patch.object(dashboard, "detail_row", return_value={"LastModifiedDate": "2026-12-17T21:50:00.000+0000"}), \
+                patch.object(dashboard, "probe_salesforce_readiness") as probed:
+            self.assertEqual(dashboard._start_remote_create("CO-0906", "mmachados", "2026-12-17T21:51:00.000+0000"),
+                             "revision_changed")
+        probed.assert_not_called()
 
     def test_the_owner_session_check_needs_a_live_session_of_exactly_that_owner(self):
         from time import monotonic
@@ -212,6 +269,8 @@ class VmRequestRouteTests(snap.SnapshotDashboardCase):
             status, _, body = self.post_request()
         self.assertEqual(status, 409)
         self.assertIn("request_pending", body)
+        self.assertIn("another start is still in progress", body)  # plain words on the refusal page (2026-12-18)
+        self.assertNotIn("your PC", body)
 
     def test_a_co_that_is_not_approved_in_the_snapshot_is_refused(self):
         details = json.loads(snap.FILES[vs.CO_DETAILS_FILE])
@@ -236,6 +295,22 @@ class VmRequestRouteTests(snap.SnapshotDashboardCase):
         self.assertIn(PATH, on)
         self.assertIn("SSO and MFA", on)
         self.assertNotIn(PATH, other)  # Surface only: not eligible
+
+    def test_the_vm_button_reads_like_plain_onboarding(self):
+        # Owner report 2026-12-18: "it should be just onboard, the same as on the old VM": no "on my PC" wording on the button,
+        # its note, its status line or its card head.
+        with self.on():
+            _, _, page = self.request("GET", "/co/CO-0001?env=prod", {dashboard.PROXY_IDENTITY_HEADER: OWNER})
+            self.assertEqual(self.post_request()[0], 303)
+            _, _, waiting = self.request("GET", "/co/CO-0001?env=prod", {dashboard.PROXY_IDENTITY_HEADER: OWNER})
+        form = re.search(r"<form class='start-form' method='post' action='" + PATH + r"'>.*?</form>", page, re.S).group(0)
+        self.assertIn("<button type='submit'>Onboard in production</button>", form)
+        for html in (page, waiting):
+            self.assertNotIn("my PC", html)
+            self.assertNotIn("your PC", html)
+            self.assertNotIn("Runs on your PC", html)
+        self.assertIn("Onboarding requested at", waiting)
+        self.assertIn("starting (within 20 seconds)", waiting)
 
 
 class StartScriptTests(unittest.TestCase):

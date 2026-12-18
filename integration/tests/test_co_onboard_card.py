@@ -221,6 +221,17 @@ class VmModeTests(CardBase):
             self.assertIn("rel='noopener noreferrer'", card, name)
             self.assertNotIn("<form", card, name)
 
+    def test_with_the_vm_button_on_the_card_offers_only_plain_onboarding(self):
+        # Owner report 2026-12-18: "it should be just onboard, the same as on the old VM".
+        button = "<form class='start-form' method='post' action='/attended/remote-start-request'>BUTTON</form>"
+        with patch.object(dashboard, "_remote_start_html", return_value=button):
+            pages = self.pages(vm=True)
+        for name, page in pages.items():
+            card = self.card(page)
+            self.assertIn(button, card, name)
+            self.assertNotIn("Open this CO on my PC", card, name)
+            self.assertNotIn("Onboarding runs from the desktop dashboard", card, name)
+
     def test_desktop_does_not_show_the_vm_text(self):
         for name, page in self.pages().items():
             self.assertNotIn("Onboarding runs from the desktop dashboard", self.card(page), name)

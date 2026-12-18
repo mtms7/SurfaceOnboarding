@@ -1268,6 +1268,7 @@ OPERATOR_EDIT_PATH = "/attended/production-operator-edit"  # post_onboard_audit.
 OPERATOR_CONFIRM_TEXT = {
     "vm_read_only": "The VM dashboard is read-only.",
     "dashboard_not_signed_in": "Sign in to the dashboard first.",
+    "owner_not_recognised": "The request did not come from the owner's enabled super admin account.",
     "no_verified_create": "This dashboard has no verified production create for this CO.",
     "operator_not_unknown": "The Operator Account is already known from BackOffice or the clone; that value stands.",
     "records_unavailable": "The local records could not be read or written.",
@@ -7997,6 +7998,16 @@ def _prod_view_closing(state: dict[str, Any]) -> str:
     return PROD_VIEW_UNLOCKED_CLOSING
 
 
+def _desktop_onboard_link_html(reference: str) -> str:
+    """VM only: where this CO is onboarded. A link to the desktop dashboard's page of the CO; nothing is posted or started."""
+    desktop_url = DESKTOP_DASHBOARD_ADDRESS + "/onboard/" + quote(reference, safe="")
+    return ("<p class='lede'>This server cannot start a create. Onboard this CO from the dashboard on your PC: it checks every "
+            "gate again and shows the Onboard in production button there.</p><p class='note'>Desktop address: <code>"
+            + escape(DESKTOP_DASHBOARD_ADDRESS) + "</code> (the PC dashboard must be running)</p><p><strong><a href='"
+            + escape(desktop_url, quote=True) + "' target='_blank' rel='noopener noreferrer'>Open this CO on my PC</a></strong>"
+            "</p>")  # a plain link, not a button-styled control: the production view keeps no controls (LayoutTests)
+
+
 def page_detail_production(reference: str, row: dict[str, str | None], match: dict[str, Any], country: str | None = None) -> str:
     """The production view of a CO page (GET only: no form, no button, no write): one verdict, one table (docs/50)."""
     account = row.get("Account_Name__c")
@@ -8021,8 +8032,16 @@ def page_detail_production(reference: str, row: dict[str, str | None], match: di
             detail = None
         production_views.apply_own_onboarding(guide, own + (" " + detail + "." if detail else ""))
     remote = _remote_start_html(reference, row) if vm_mode() else ""
+    if vm_mode() and not remote and not own:
+        # Owner report 2026-12-17 (CO-0906): the VM page said "Ready to onboard" with no way to start it. The VM never starts a
+        # create; it now links the same CO on the desktop dashboard (a plain GET in the owner's own browser, as the readiness
+        # card does), where the button and every gate are.
+        remote = _desktop_onboard_link_html(reference)
+    # Owner report 2026-12-18: the VM button is plain onboarding, as on the old VM; the "Runs on your PC" chip stays only on the
+    # desktop-link fallback card (remote start off).
+    remote_chip = "" if "action='" + REMOTE_START_PATH + "'" in remote else "<span class='chip chip-warn'>Runs on your PC</span>"
     remote_card = ("<section class='card' aria-labelledby='co-remote-title'><div class='card-head'><h2 id='co-remote-title' "
-                   "class='pill'>Onboard in production</h2><span class='chip chip-warn'>Runs on your PC</span></div>"
+                   "class='pill'>Onboard in production</h2>" + remote_chip + "</div>"
                    + remote + "</section>") if remote else ""
     main_html = ("<a class='crumb' href='" + escape(_QUEUE_BACK.get()) + "'>&larr; Onboarding</a>" + header + _ce_domains_head(row) + remote_card
                  + _production_create_html(reference, row)
@@ -8863,6 +8882,13 @@ def _record_html(found: dict[str, Any]) -> tuple[str, str]:
 
 DESKTOP_DASHBOARD_ADDRESS = "http://127.0.0.1:8012"
 
+# The VM "Onboard in production" refusal page (owner report 2026-12-18: plain words; the code stays shown below them).
+REMOTE_START_REFUSAL_TEXT = {
+    "too_soon": "Onboarding was not started: this CO was started less than 15 minutes ago. Try again after that.",
+    "request_pending": "Onboarding was not started: another start is still in progress. Wait a minute and try again.",
+    "rate_limited": "Onboarding was not started: three starts in the last hour. Try again later.",
+}
+
 
 def _remote_start_html(reference: str, row: Any) -> str:
     """The VM button that asks the owner's PC to start the guarded create (docs/62). Only when switched on and the CO is eligible.
@@ -8878,15 +8904,15 @@ def _remote_start_html(reference: str, row: Any) -> str:
         now = production_now()
         expires = remote_start._parse(request["expires_at"])  # noqa: SLF001
         if expires is not None and expires > now:
-            note = ("<p class='note'>Requested at " + escape(str(request["requested_at"])[11:16]) + " UTC; "
-                    + ("your PC picked it up at " + escape(str(request["delivered_at"])[11:16]) + " UTC: sign in with SSO and MFA in the "
-                       "BackOffice window it opened." if request.get("delivered_at") else "waiting for your PC (it checks every 20 seconds).")
+            note = ("<p class='note'>Onboarding requested at " + escape(str(request["requested_at"])[11:16]) + " UTC; "
+                    + ("started at " + escape(str(request["delivered_at"])[11:16]) + " UTC: sign in with SSO and MFA in the "
+                       "BackOffice window." if request.get("delivered_at") else "starting (within 20 seconds).")
                     + "</p>")
+    # Owner report 2026-12-18: the button reads like the old VM's plain onboarding button (same label as the desktop button).
     return ("<form class='start-form' method='post' action='" + REMOTE_START_PATH + "'>"
             "<input type='hidden' name='reference' value='" + escape(reference) + "'>"
-            "<button type='submit'>Start onboarding on my PC</button></form>"
-            "<p class='note'>Asks your PC to start this onboarding. Every check still runs there, and you sign in with SSO and MFA in "
-            "the BackOffice window. It creates nothing by itself.</p>" + note)
+            "<button type='submit'>Onboard in production</button></form>"
+            "<p class='note'>Every check runs again, then the BackOffice window opens for your SSO and MFA.</p>" + note)
 
 
 CREATE_PHASE_CHIPS = {"ready": ("chip-ok", "Create ready"), "blocked": ("chip-warn", "Create blocked"),
@@ -8931,7 +8957,9 @@ def _co_ready_card(reference: str, row: dict[str, str | None] | None, *, match: 
     remote_html = _remote_start_html(reference, row) if vm else ""
     where = ("<p class='lede'>Onboarding runs from the desktop dashboard</p><p class='note'>Desktop address: <code>"
              + escape(DESKTOP_DASHBOARD_ADDRESS) + "</code></p><p><a class='btn' href='" + escape(desktop_url, quote=True)
-             + "' target='_blank' rel='noopener noreferrer'>Open this CO on my PC</a></p>" + remote_html) if vm else ""
+             + "' target='_blank' rel='noopener noreferrer'>Open this CO on my PC</a></p>") if vm else ""
+    if remote_html:  # owner report 2026-12-18: with the VM button on, the card offers plain onboarding only (as the old VM did)
+        where = remote_html
     rows = "".join(_check_item(item["label"], escape(item["detail"]), _chip(*production_views.CHECK_CHIPS[item["status"]]))
                    for item in items)
     phase, text = state["phase"], state["text"]
@@ -9825,14 +9853,28 @@ def _start_remote_create(reference: str, operator: str, revision: str = "") -> s
         return "vm_read_only"
     if not isinstance(reference, str) or not create_ui.CO_PATTERN.fullmatch(reference):
         return "invalid_request"
-    if login_required() and not _owner_session_live(operator):
-        return "dashboard_not_signed_in"  # the button needs a signed-in owner; a remote start needs one too
+    # Owner decision 2026-12-17 (replaces docs/62 G13): the VM click needs NO sign-in on this PC dashboard. The requester was
+    # signed in on the VM (the super admin account), the poller accepts only the configured owner, and here the account must
+    # still map to the owner's e-mail (enabled super admin; a disabled or other account stays refused). SSO and MFA stay a human
+    # step in the fresh BackOffice window on this PC.
+    identity = approval_identity(operator)
+    if not identity or "@" not in identity:
+        return "owner_not_recognised"
     try:
         row = detail_row(reference)
     except ReadUnavailable:
         return "salesforce_unavailable"
     if not revision or str(row.get("LastModifiedDate") or "") != revision:
         return "revision_changed"  # the CO changed since the owner looked at it on the VM page
+    # Owner report 2026-12-18 (CO-0906 refused salesforce_session_not_ready): readiness lives in memory, so after a dashboard
+    # restart nobody pressed Sign in on this PC and the state stayed "not signed in" although the operator's Salesforce CLI login
+    # works. A VM request now runs the SAME read-only org check the Sign in button runs (pinned org id, expected data user); any
+    # result but READY still refuses below. No credential is handled here.
+    if not _salesforce_ready_for_create():
+        try:
+            probe_salesforce_readiness()
+        except Exception:  # noqa: BLE001 - fail closed: the gate below refuses
+            pass
     inputs = _create_ui_inputs(reference, row, operator)
     values, code = create_ui.remote_start_values(inputs)
     if values is None:
@@ -11154,7 +11196,7 @@ def vm_strip_actions(html: str) -> str:
     The GET Refresh buttons and the then-empty More menu go too (a refresh cannot read anything on the VM), and wording
     that implies a live Salesforce read is replaced, because the page is rendered from the published snapshot.
     """
-    # The ONE form the VM keeps (owner decision 2026-10-27, docs/62): the owner-only "Start onboarding on my PC" request.
+    # The ONE form the VM keeps (owner decision 2026-10-27, docs/62): the owner-only "Onboard in production" request (relabelled 2026-12-18).
     kept = re.findall(r"<form class='start-form' method='post' action='" + re.escape(REMOTE_START_PATH) + r"'>.*?</form>", html, re.DOTALL)
     if vm_local_accounts_mode():
         # Step 37D (owner 2026-12-16): with VM sign-in on, the user's own Change password form stays (it changes only the
@@ -12670,9 +12712,10 @@ class Handler(BaseHTTPRequestHandler):
         back = "<p><a href='/co/" + escape(reference if create_ui.CO_PATTERN.fullmatch(reference) else "") + "?env=prod'>Return</a></p>"
 
         def refuse(code: str, status: HTTPStatus = HTTPStatus.CONFLICT) -> None:
-            body = ("<div class='banner banner-warn'><span class='chip chip-warn'>Not requested</span> The VM did not ask your PC to start "
-                    "anything.</div><p class='note'>Code: <code>" + escape(code) + "</code></p>" + back)
-            self.send_page(status, _app_shell("Not requested", "<section class='card'>" + body + "</section>",
+            body = ("<div class='banner banner-warn'><span class='chip chip-warn'>Not started</span> "
+                    + escape(REMOTE_START_REFUSAL_TEXT.get(code, "Onboarding was not started.")) + "</div>"
+                    "<p class='note'>Code: <code>" + escape(code) + "</code></p>" + back)
+            self.send_page(status, _app_shell("Not started", "<section class='card'>" + body + "</section>",
                                               active="prod_onboarding", env="prod"))
 
         if not vm_remote_start_enabled():

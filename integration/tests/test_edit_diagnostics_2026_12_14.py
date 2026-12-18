@@ -99,6 +99,36 @@ def run_edit(page, *, cancel_closes=False, hours=90, pick=(None, "edit_operator_
 
 
 class StopDiagnosticsTests(unittest.TestCase):
+    def test_co_0906_an_open_row_stop_names_the_click_and_the_counts(self):
+        # Owner request 2026-12-18: CO-0906 stopped at open_row with only "TimeoutError"; the click word and counts are kept.
+        error = TimeoutError("Timeout 15000ms exceeded. " + SECRETISH)
+        error.row_action_stage = "menu"
+        error.row_action_counts = {"rows": 2, "matching_rows": 1, "menu_buttons": 0, "name": SECRETISH}
+        diag: dict[str, str] = {}
+        with mock.patch.object(runner, "_pdr_reader", return_value=SimpleNamespace(readback=lambda _n: {})), \
+                mock.patch("integration.onboarding.production_case3_edit.before_edit", return_value="ok"), \
+                mock.patch.object(runner, "_open_row_action", side_effect=error), \
+                mock.patch.object(runner, "_spycloud_cancel", return_value=False):
+            result = runner._pcr_case3_edit(EditPage(), SimpleNamespace(), INTENDED, {}, ACCOUNT_ID, "Ana Perez Operator",
+                                            lambda _r: None, diag, 24)
+        self.assertEqual(result, "edit_form_unavailable_form_left_open")
+        self.assertEqual((diag["stop_stage"], diag["stop_error"], diag["stop_row_click"]), ("open_row", "TimeoutError", "menu"))
+        self.assertEqual((diag["stop_rows"], diag["stop_matching_rows"], diag["stop_menu_buttons"]), ("2", "1", "0"))
+        self.assertNotIn(SECRETISH, json.dumps(diag))
+
+    def test_an_odd_click_word_or_count_is_not_kept(self):
+        error = TimeoutError("x")
+        error.row_action_stage = SECRETISH
+        error.row_action_counts = {"rows": "2"}
+        diag: dict[str, str] = {}
+        with mock.patch.object(runner, "_pdr_reader", return_value=SimpleNamespace(readback=lambda _n: {})), \
+                mock.patch("integration.onboarding.production_case3_edit.before_edit", return_value="ok"), \
+                mock.patch.object(runner, "_open_row_action", side_effect=error), \
+                mock.patch.object(runner, "_spycloud_cancel", return_value=True):
+            runner._pcr_case3_edit(EditPage(), SimpleNamespace(), INTENDED, {}, ACCOUNT_ID, None, lambda _r: None, diag, 24)
+        self.assertNotIn("stop_row_click", diag)
+        self.assertNotIn("stop_rows", diag)
+
     def test_co_0895_the_stop_names_the_advanced_click_and_the_open_list(self):
         result, diag = run_edit(EditPage())
         self.assertEqual(result, "edit_scan_control_absent_form_left_open")

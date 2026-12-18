@@ -237,6 +237,26 @@ class VerdictTests(PageBase):
         self.assertNotIn(TABLE_HEAD, page)
 
 
+class VmDesktopLinkTests(PageBase):
+    """Owner report 2026-12-17 (CO-0906): the VM page said Ready to onboard with no way to start it."""
+
+    def test_vm_page_links_the_co_on_the_pc_and_starts_nothing(self):
+        main = self.main(self.page(vm=True))
+        self.assertIn("Open this CO on my PC", main)
+        self.assertIn("href='http://127.0.0.1:8012/onboard/" + REF + "'", main)
+        self.assertIn("rel='noopener noreferrer'", main)
+        self.assertIn("Runs on your PC", main)
+        self.assertNotIn("<form", main)
+        self.assertNotIn("<button", main)
+
+    def test_desktop_page_has_no_link_to_itself(self):
+        self.assertNotIn("Open this CO on my PC", self.main(self.page(vm=False)))
+
+    def test_vm_page_of_an_onboarded_co_has_no_link(self):
+        with patch.object(dashboard.create_ui, "own_onboarding", return_value="Onboarded by this dashboard."):
+            self.assertNotIn("Open this CO on my PC", self.main(self.page(vm=True)))
+
+
 class HandlerTests(PageBase):
     def test_the_handler_serves_the_page(self):
         from integration.tests import test_dev_prod_areas as areas_module

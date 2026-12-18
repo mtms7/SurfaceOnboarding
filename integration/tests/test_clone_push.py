@@ -556,6 +556,69 @@ class ScriptTextTests(unittest.TestCase):
         agent = joined[joined.index("  stop-agent)"):joined.index("  revert)")]
         self.assertIn("systemctl disable --now $AGENT", agent)
 
+    def test_step42_new_vm_r48_stage_in_background_activate_only_after_staged(self):
+        path = REPO / "integration" / "deployment" / "vm_pilot" / "_step42_newvm_r48.sh"
+        raw = path.read_bytes()
+        self.assertNotIn(b"\r", raw)
+        text = raw.decode("utf-8")
+        code = "\n".join(line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+        self.assertIn('[ "$(hostname)" = surface-oi-01 ]', code)
+        self.assertIn("NAME=__ARCHIVE_NAME__", code)  # filled only in the upload copy
+        self.assertIn('*__*) echo "this script was not filled in', code)
+        self.assertIn("R47=$OPT/app-r47-120c313", code)
+        # stage survives a dropped SSH session and never touches app
+        self.assertIn("systemd-run --unit=$BGUNIT", code)
+        stage = code[code.index("stage_run() {"):code.index("case \"${1:-}\" in")]
+        self.assertNotIn('"$OPT/app', stage.replace('ls -ld "$OPT/app"', ""))
+        self.assertNotIn("systemctl restart", stage)
+        self.assertIn("grep -q '^OK' /tmp/r48-suite.txt", stage)
+        # activate only after a finished stage, only from r47; rollback only from r48
+        self.assertIn("grep -q '^STAGED' \"$LOG\"", code)
+        self.assertIn('[ "$CURRENT" = "$R47" ]', code)
+        self.assertIn('[ "$CURRENT" = "$R48" ]', code)
+        self.assertNotIn("workato", code.lower())
+
+    def test_step40g_us_collector_is_the_eu_step_with_its_own_query_key_unit_and_marker(self):
+        vm = REPO / "integration" / "deployment" / "vm_pilot"
+        raw = (vm / "_step40g_newvm_redash_us_collector.sh").read_bytes()
+        self.assertNotIn(b"\r", raw)
+        us = raw.decode("utf-8")
+        eu = (vm / "_step40e_newvm_redash_collector.sh").read_text(encoding="utf-8")
+        code = "\n".join(line for line in us.splitlines() if line.strip() and not line.lstrip().startswith("#"))
+        self.assertIn("QUERY=257", code)
+        self.assertEqual(dashboard_us_query(), 257)
+        for own in ("MARKER=$ETC/approved-redash-collector-us", "UNIT=surface-onboarding-redash-collect-us",
+                    "LATEST=$STATE/clone-inventory/prod-clone-us/latest.json",
+                    "ExecStart=$PY $COLLECTOR --collect --cached-ok --region us --query-id $QUERY"):
+            self.assertIn(own, code)
+        self.assertNotIn("253", code)
+        # the same hidden prompt, probe-first and hardening as the EU step
+        for same in ("stty -echo", "*'\"normalize\": \"ok\"'*)", "MemoryDenyWriteExecute=yes", "ProtectSystem=strict",
+                     '[ "$(hostname)" = surface-oi-01 ]'):
+            self.assertIn(same, code)
+            self.assertIn(same, eu)
+
+    def test_step43_r49_stage_from_r48_and_the_remote_start_switch_takes_a_username(self):
+        vm = REPO / "integration" / "deployment" / "vm_pilot"
+        for name in ("_step43a_newvm_r49.sh", "_step43b_newvm_remote_start_switch.sh"):
+            raw = (vm / name).read_bytes()
+            self.assertNotIn(b"\r", raw, name)
+            text = raw.decode("utf-8")
+            code = "\n".join(l for l in text.splitlines() if l.strip() and not l.lstrip().startswith("#"))
+            self.assertIn('[ "$(hostname)" = surface-oi-01 ]', code, name)
+            self.assertNotIn("workato", code.lower(), name)
+        stage = (vm / "_step43a_newvm_r49.sh").read_text(encoding="utf-8")
+        self.assertIn("RFROM=$OPT/app-r48-15909b4", stage)
+        self.assertIn("RTO=$OPT/app-r49-__TREE__", stage)
+        self.assertIn('[ "$CURRENT" = "$RFROM" ] || { echo "app is not -> r48', stage)
+        self.assertIn("grep -q '^STAGED' \"$LOG\"", stage)
+        self.assertIn("integration.tests.test_remote_start", stage)
+        switch = (vm / "_step43b_newvm_remote_start_switch.sh").read_text(encoding="utf-8")
+        # the owner may be the dashboard username (accounts.USERNAME) or an e-mail; nothing else reaches the drop-in
+        self.assertIn("^([a-z][a-z0-9._-]{2,31}|[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,80})$", switch)
+        self.assertIn("grep -q '_IDENTITY'", switch)  # refuses an app older than r49
+        self.assertIn("Environment=SURFACE_ONBOARDING_REMOTE_START_OWNER=%s", switch)
+
     def test_records_only_and_new_vm_defaults_2026_12_17(self):
         """Owner decision 2026-12-17: the new VM collects the clone itself, so the PC task sends only the create records."""
         tools = REPO / "tools"
@@ -581,6 +644,11 @@ class ScriptTextTests(unittest.TestCase):
             self.assertNotIn("[string]$User = 'workato'", text, name)
         manual = (tools / "open_vm_tunnel.ps1").read_text(encoding="utf-8")
         self.assertIn('$VmHost = "192.168.35.200", [string]$User = "surface-oi"', manual)
+
+
+def dashboard_us_query():
+    from integration.onboarding import redash_inventory
+    return redash_inventory.US_QUERY_ID
 
 
 if __name__ == "__main__":

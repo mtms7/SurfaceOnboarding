@@ -118,6 +118,87 @@ class AuthWatchTests(unittest.TestCase):
             self.assertTrue(runner._backoffice_signed_in(self.page, self.watch, 5, say=lambda *_: None))
 
 
+DASHBOARD = ("/dashboard", {"texts": ["Dashboard", "Validate", "Reports"], "tables": 0, "navs": 1})
+START = ORIGIN + "/backoffice/tenantManagement"
+
+
+class GotoPage(FakePage):
+    def __init__(self):
+        super().__init__()
+        self.gotos = []
+
+    def goto(self, url, **_kw):
+        self.gotos.append(url)
+
+
+class BackOfficeReturnTests(unittest.TestCase):
+    """Owner report 2026-12-18 (CO-0906): after SSO + MFA a fresh window landed on /dashboard and the run waited until the
+    owner typed the Tenant Management address by hand. The wait now sends the same tab back to its own start URL."""
+
+    def setUp(self):
+        self.page, self.clock = GotoPage(), [100.0]
+        self.watch = runner._BackOfficeAuthWatch(self.page, clock=lambda: self.clock[0])
+        self.back = runner._BackOfficeReturn(self.page, START, clock=lambda: self.clock[0])
+
+    def poll(self, snapshot):
+        with mock.patch.object(runner, "_probe_snapshot", return_value=snapshot):
+            return runner._backoffice_signed_in_poll(self.page, self.watch, self.back)()
+
+    def test_a_signed_in_dashboard_is_sent_to_tenant_management_after_two_polls(self):
+        self.assertEqual(self.poll(DASHBOARD), DASHBOARD)  # never counted as signed in to BackOffice
+        self.assertEqual(self.page.gotos, [])
+        self.poll(DASHBOARD)
+        self.assertEqual(self.page.gotos, [START])
+
+    def test_at_most_one_navigation_every_20_seconds(self):
+        for _ in range(6):
+            self.poll(DASHBOARD)
+        self.assertEqual(self.page.gotos, [START])
+        self.clock[0] += 21
+        self.poll(DASHBOARD)
+        self.poll(DASHBOARD)
+        self.assertEqual(self.page.gotos, [START, START])
+
+    def test_the_sign_in_flow_and_other_origins_are_never_left(self):
+        for snapshot in (LOGIN, ("", {"texts": ["Continue"], "tables": 0, "navs": 1}),  # the SSO provider: no production path
+                         ("/auth/callback", {"texts": ["x"], "tables": 0, "navs": 1}), ("/sso/saml", {"texts": ["x"], "navs": 1}),
+                         ("/dashboard", {"texts": ["Log In"], "tables": 0, "navs": 1}), ("/dashboard", {"texts": [], "tables": 0, "navs": 0})):
+            for _ in range(3):
+                self.poll(snapshot)
+        self.assertEqual(self.page.gotos, [])
+
+    def test_a_backoffice_page_is_never_navigated(self):
+        self.page.send(response(AUTH, 200))
+        for _ in range(4):
+            self.poll(SIGNED_IN)
+        self.assertEqual(self.page.gotos, [])
+
+    def test_a_non_consecutive_dashboard_poll_starts_over(self):
+        self.poll(DASHBOARD)
+        self.poll(LOGIN)
+        self.poll(DASHBOARD)
+        self.assertEqual(self.page.gotos, [])
+
+    def test_without_back_nothing_navigates(self):
+        with mock.patch.object(runner, "_probe_snapshot", return_value=DASHBOARD):
+            for _ in range(3):
+                runner._backoffice_signed_in_poll(self.page, self.watch)()
+        self.assertEqual(self.page.gotos, [])
+
+    def test_a_failing_navigation_is_swallowed(self):
+        def boom(*_a, **_k):
+            raise RuntimeError("net")
+        self.page.goto = boom
+        self.poll(DASHBOARD)
+        self.poll(DASHBOARD)
+        self.assertEqual(self.back.sent, 1)
+
+    def test_the_production_window_wait_uses_it(self):
+        import inspect
+        body = inspect.getsource(runner._pdr_browser_page)
+        self.assertIn("back=_BackOfficeReturn(page, url)", body)
+
+
 class WindowLogTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

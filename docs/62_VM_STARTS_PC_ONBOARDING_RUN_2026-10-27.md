@@ -21,7 +21,7 @@ the owner's per-CO action (here: the request, then SSO and MFA).
 
 ## How it works
 
-1. VM page, production CO view: a "Start onboarding on my PC" button (only when switched on and the CO is Approved, CE-only New or Case 3
+1. VM page, production CO view: an "Onboard in production" button (labelled "Start onboarding on my PC" until r50, owner report 2026-12-18) (only when switched on and the CO is Approved, CE-only New or Case 3
    New, and not already created) posts `reference` to `/attended/remote-start-request`.
 2. The VM dashboard writes `<state>/remote-start-request.json` (CO, operator, time, 5-minute expiry, random nonce) and one log line.
 3. The PC dashboard (only when started with `-RemoteStart -ProductionSessions`) polls every 20 s over the **same restricted forced-command SSH
@@ -49,7 +49,7 @@ the owner's per-CO action (here: the request, then SSO and MFA).
 | G9 | The human gate: **a fresh BackOffice SSO and MFA sign-in for every remote start** (owner decision 2026-10-27, after the review). The runner child of a remote start gets `SURFACE_ONBOARDING_PRODUCTION_FRESH_SIGNIN=1` and then uses a brand-new temporary browser profile (never the persisted one, never a running Chrome), deleted with all its cookies at the end, so BackOffice and its SSO must ask for credentials and MFA. The button path is unchanged. | `launch_with_fresh_signin`, `leonardo_profile` |
 | G10 | Words-only logs: the VM request log holds CO, requester e-mail, result word and time; the PC run log holds CO, result word and time; no nonce, no key, no payload. The SSH reply carries the CO, nonce, expiry, requester and revision, nothing else. | `_log`, `_run_log` |
 | G12 | The owner approves what they saw: the request carries the CO's Salesforce `LastModifiedDate` from the VM snapshot; the PC refuses (`revision_changed`) when its live row differs. | `_post_remote_start`, `_start_remote_create` |
-| G13 | The PC needs the owner signed in to the PC dashboard (an unexpired SSO session), as the button does (`dashboard_not_signed_in`). | `_owner_session_live` |
+| G13 | ~~The PC needs the owner signed in to the PC dashboard.~~ Replaced by owner decision 2026-12-17 ("this should be transparent ... it should work the same way it was working on 172.26.37.20"): no PC dashboard sign-in; the requester (signed in on the VM) must map on the PC to the owner e-mail (enabled super admin), else `owner_not_recognised`. SSO and MFA in the fresh BackOffice window on the PC are unchanged. | `approval_identity` in `_start_remote_create` |
 | G14 | Fail closed on damage: an unreadable inbox file refuses every request (`inbox_unreadable`, never overwritten); the VM refuses and removes a request it cannot log, because the rate limit is counted from that log; both logs are bounded. | `Inbox._load`, `request_remote_start`, `_trim` |
 | G15 | The PC poller starts only after the dashboard port is bound, so a second PC dashboard process dies before it can poll. | `__main__` |
 | G11 | The VM page shows the request state ("waiting for your PC", "your PC picked it up") so an unexpected window can be traced. | `_remote_start_html` |

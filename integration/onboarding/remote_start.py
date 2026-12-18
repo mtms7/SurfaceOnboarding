@@ -49,11 +49,14 @@ POLL_SECONDS = 20
 FRESH_SIGNIN_ENV = "SURFACE_ONBOARDING_PRODUCTION_FRESH_SIGNIN"
 _STAMP = "%Y-%m-%dT%H:%M:%SZ"
 _REFERENCE = re.compile(r"CO-[0-9]{3,6}")
-_OPERATOR = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,80}")
+# The requester: an SSO e-mail (oauth2 proxy era) or a dashboard account username (local accounts, accounts.USERNAME; owner
+# report 2026-12-17: the VM sign-in is "mmachados", so an e-mail-only rule refused every request).
+_IDENTITY = r"(?:[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,80}|[a-z][a-z0-9._-]{2,31})"
+_OPERATOR = re.compile(_IDENTITY)
 _NONCE = re.compile(r"[0-9a-f]{32}")
 _REVISION = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{4})")
 _REPLY = re.compile(r"remote-start (CO-[0-9]{3,6}) ([0-9a-f]{32}) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) "
-                    r"([A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,80}) ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+Z-]{8,32})")
+                    r"(" + _IDENTITY + r") ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.+Z-]{8,32})")
 _HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,79}")
 _SSH_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 
@@ -288,7 +291,7 @@ class PcConfig:
         if env.get(ENABLE_ENV) != "1":
             return None
         operator, host = env.get(OPERATOR_ENV, ""), env.get(HOST_ENV, "")
-        user = env.get(USER_ENV, "workato")
+        user = env.get(USER_ENV, "surface-push")  # the new VM surface-oi-01 push login (2026-12-17)
         push_key, hmac_key = env.get(PUSH_KEY_ENV, ""), env.get(HMAC_KEY_ENV, "")
         if (not _OPERATOR.fullmatch(operator) or not _HOST.fullmatch(host) or not _SSH_USER.fullmatch(user)
                 or not push_key or not hmac_key or not Path(push_key).is_file() or not Path(hmac_key).is_file()):
