@@ -44,6 +44,7 @@ GIVE_UP_PATH = "/api/v1/backoffice/account/giveUpControl"
 USERS_PAGE = "/administration/users"
 STAGE_FROM, STAGE_TO = "Scan Completed Successfully", "User Created"
 CASE3_PRODUCT, CASE3_TYPE = "Surface & Credential Exposure", "New Product Onboarding"
+PRODUCTS = (CASE3_PRODUCT, "Surface")
 SOQL_FIELDS = ("Id, Name, LastModifiedDate, Onboarding_Product__c, Onboarding_Type__c, Onboarding_Stage__c, Main_Domain__c, "
                "Email_Domains__c, Primary_User__c, Primary_User__r.FirstName, Primary_User__r.LastName, Primary_User__r.Email")
 _NAME = re.compile(r"[^\W\d_](?:[^\W\d_]|[ '’.-]){0,59}")
@@ -110,7 +111,8 @@ def plan(row: Any) -> tuple[PrimaryUser | None, str]:
     """(the person, "") or (None, refusal code) from the fixed CO read (``SOQL_FIELDS``)."""
     if not isinstance(row, Mapping) or not isinstance(row.get("Id"), str):
         return None, "co_unreadable"
-    if row.get("Onboarding_Product__c") != CASE3_PRODUCT or row.get("Onboarding_Type__c") != CASE3_TYPE:
+    # Surface-only New too (owner request 2026-12-30, CO-0920): the same tenant type, the same Admin user step.
+    if row.get("Onboarding_Product__c") not in PRODUCTS or row.get("Onboarding_Type__c") != CASE3_TYPE:
         return None, "route_not_case3_new"
     contact = row.get("Primary_User__r")
     if not isinstance(contact, Mapping) or not row.get("Primary_User__c"):

@@ -11,6 +11,8 @@ For every check the newer source with a known value wins. Which COs: every verif
 New) from the last ``LOOKBACK`` (3 days), plus any create from the last ``FIRST_LOOKBACK`` (30 days) that still has an open
 or unknown check (owner 2026-11-06: "first run 30 days, in general the last 3 days").
 
+Surface-only New (owner request 2026-12-30, CO-0920) is audited like Case 3 without the CE scan.
+
 Checks (owner 2026-11-06; Case 3 "finished" = Surface COMPLETED and CE DONE):
 
 * CE-only: CE scan done; operator assigned.
@@ -41,7 +43,8 @@ LIVE_EVERY = timedelta(minutes=90)
 MAX_SCAN_HOURS = 90
 CE_ROUTE = "case_2_new_ce_only"
 CASE3_ROUTE = "case_3_combined_baseline"
-ROUTES = {CE_ROUTE: "ce_only", CASE3_ROUTE: "case3"}
+SURFACE_NEW_ROUTE = "case_1_new_surface_only"
+ROUTES = {CE_ROUTE: "ce_only", CASE3_ROUTE: "case3", SURFACE_NEW_ROUTE: "surface_only"}
 VERIFIED = "readback_verified"
 DONE, OPEN, UNKNOWN = "done", "open", "unknown"
 SURFACE_RUNNING = frozenset({"RUNNING", "IN_PROGRESS", "PENDING", "STARTED"})
@@ -52,6 +55,7 @@ EXEC_RUNNING = frozenset({"PENDING"})
 CHECKS = {
     "ce_only": ("ce_scan", "operator"),
     "case3": ("surface_scan", "ce_scan", "operator", "max_scan", "primary_user"),
+    "surface_only": ("surface_scan", "operator", "max_scan", "primary_user"),
 }
 LABELS = {
     "surface_scan": "Surface scan finished",
@@ -539,7 +543,7 @@ def views_for(parent: Path, cos: Iterable[str], clone_rows_by_uuid: Callable[[st
             uuid = _verified_uuid(parent, co)
             tenant = clone_rows_by_uuid(uuid) if uuid else None
         out[co] = view(item["route"], live.get(co), tenant, clone_at if tenant is not None else None,
-                       primary_user_result(parent, co) if item["route"] == "case3" else (None, None),
+                       primary_user_result(parent, co) if "primary_user" in CHECKS[item["route"]] else (None, None),
                        operator_confirmation(parent, co), operator_edit_at(parent, co))
     return out
 

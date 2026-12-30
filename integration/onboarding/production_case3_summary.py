@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from . import account_name_shortener
+from . import account_name_shortener, production_case3_sheet
 
 OWNER_DOMAINS_RULE = "10000"  # owner 2026-10-21: assets 10000, domains 10000, subdomains from the Surface subscription
 TIER_BY_INTERVAL = {"Monthly": "Go", "Weekly": "Prime"}
@@ -52,7 +52,8 @@ def _build(plan: Mapping[str, Any]) -> dict[str, Any]:
     texts, selects, boxes = _normalized(plan["texts"]), plan["selects"], plan["checkboxes"]
     duration = _normalized(plan["advanced_texts"])["Maximum scan Duration (hours)"]
     interval, start, end = selects["Scanning interval"], plan["license_start"].isoformat(), plan["license_end"].isoformat()
-    ce_domain = texts["Leaked Credentials scanned domains (Comma Separated Values)"]
+    exposure = production_case3_sheet._exposure(plan)  # False: a Surface-only plan, no Credential Exposure anywhere
+    ce_domain = texts["Leaked Credentials scanned domains (Comma Separated Values)"] if exposure else ""
     domains = texts["Number of domains"]
     advisor = plan.get("technical_advisor")
     if advisor is not None and not isinstance(advisor, str):
@@ -70,7 +71,7 @@ def _build(plan: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError("plan_switch_unexpected")  # a switch outside the Guru profile is never summarised as normal
     salesforce = [
         ("Account name", full_name), ("Main domain", texts["Company primary domain"]),
-        ("Credential Exposure email domain", ce_domain), ("Country", selects["Country"]),
+        *([("Credential Exposure email domain", ce_domain)] if exposure else []), ("Country", selects["Country"]),
         ("Surface plan", "%s (%s)" % (TIER_BY_INTERVAL.get(interval, "Unknown"), interval)),
         ("License end (Surface subscription end)", end), ("Technical Advisor", advisor or TA_TEXT)]
     tenant = [
@@ -78,7 +79,8 @@ def _build(plan: Mapping[str, Any]) -> dict[str, Any]:
         ("Short name (docs/60)", ("Confirmed: " + tenant_name) if confirmed else _short_text(proposal)), ("Scanning interval", interval),
         ("Scan now", "Left as the form sets it (the manual create sent ON, so a scan starts at create)"),
         ("Maximum scan duration", duration + " hours"),
-        ("Leaked Credentials", "On, %s, domain %s" % (selects["Leaked Credentials scanning interval"], ce_domain)),
+        ("Leaked Credentials", "On, %s, domain %s" % (selects["Leaked Credentials scanning interval"], ce_domain) if exposure
+         else "Off (no Credential Exposure on this CO)"),
         ("Licence", "%s, assets %s, domains %s, subdomains %s" % (selects["Type"], texts["Number of assets"], domains,
                                                                   texts["Number of subdomains"])),
         ("Licence dates", start + " to " + end),

@@ -34,7 +34,14 @@ CASE3_SCOPE = "case3_single_co"
 # Owner go 2026-11-03 (CO-0829): a production Surface renewal (one Edit Account on the existing tenant) is approved the same way.
 SURFACE_RENEWAL_ROUTE = "surface_renewal"
 SURFACE_RENEWAL_SCOPE = "surface_renewal_single_co"
-ROUTE_SCOPES = {ALLOWED_ROUTE: SCOPE, CASE3_ROUTE: CASE3_SCOPE, SURFACE_RENEWAL_ROUTE: SURFACE_RENEWAL_SCOPE}
+# Owner request 2026-12-30 (CO-0920): Surface / New Product Onboarding (Surface-only, Case 1) is created like Case 3 with Leaked
+# Credentials OFF, so its approval is bound to the exact tenant name too.
+SURFACE_NEW_ROUTE = EngineValue.CASE_1.value
+SURFACE_NEW_SCOPE = "surface_new_single_co"
+ROUTE_SCOPES = {ALLOWED_ROUTE: SCOPE, CASE3_ROUTE: CASE3_SCOPE, SURFACE_RENEWAL_ROUTE: SURFACE_RENEWAL_SCOPE,
+                SURFACE_NEW_ROUTE: SURFACE_NEW_SCOPE}
+# The routes that create a tenant with Surface: their approval carries, and is consumed for, exactly one tenant name.
+NAME_BOUND_ROUTES = frozenset({CASE3_ROUTE, SURFACE_NEW_ROUTE})
 
 
 def scope_for(route: Any) -> str | None:
@@ -113,7 +120,7 @@ def _valid_record(key: Any, record: Any) -> bool:
             and scope_for(record["route"]) is not None and record["scope"] == scope_for(record["route"])
             and _valid_revision(record["source_revision"])
             and ("tenant_name" not in record
-                 or (record["route"] == CASE3_ROUTE and valid_tenant_name(record["tenant_name"])))
+                 or (record["route"] in NAME_BOUND_ROUTES and valid_tenant_name(record["tenant_name"])))
             and ("early_activation" not in record
                  or (record["route"] in EARLY_ACTIVATION_ROUTES and record["early_activation"] is True))
             and isinstance(record["issued_by"], str) and ISSUER.fullmatch(record["issued_by"]) is not None
@@ -153,14 +160,14 @@ def _write(path: Path, records: Mapping[str, Any]) -> None:
 def issue(path: Path, approval_ref: str, co_reference: str, route: str, source_revision: str, issued_by: str,
           allowed_issuers: frozenset[str], now: datetime, lifetime: timedelta = DEFAULT_LIFETIME,
           tenant_name: str | None = None, early_activation: bool = False) -> dict[str, Any]:
-    """Record a one-CO production approval (CE-only or Case 3). Raises ApprovalRefused(reason) on anything invalid.
+    """Record a one-CO production approval (``ROUTE_SCOPES``). Raises ApprovalRefused(reason) on anything invalid.
 
-    A Case 3 approval needs the confirmed ``tenant_name`` it is bound to; a CE-only approval takes none. ``early_activation``
+    A Case 3 or Surface-only approval needs the confirmed ``tenant_name`` it is bound to; any other takes none. ``early_activation``
     (CE-only, and Case 3 since 2026-12-14) records the owner's CSM exception; it supersedes a live same-revision approval that
     does not carry it. The Surface renewal never takes it."""
     if scope_for(route) is None:
         raise ApprovalRefused("route_not_ce_only")
-    if route == CASE3_ROUTE:
+    if route in NAME_BOUND_ROUTES:
         if not valid_tenant_name(tenant_name):
             raise ApprovalRefused("invalid_tenant_name")
     elif tenant_name is not None:
@@ -184,7 +191,7 @@ def issue(path: Path, approval_ref: str, co_reference: str, route: str, source_r
     record = {"approval_ref": approval_ref, "co_reference": co_reference, "route": route, "scope": scope_for(route),
               "source_revision": source_revision, "issued_by": issued_by, "issued_at": _stamp(moment),
               "expires_at": _stamp(moment + lifetime)}
-    if route == CASE3_ROUTE:
+    if route in NAME_BOUND_ROUTES:
         record["tenant_name"] = tenant_name
     if early_activation is True:
         record["early_activation"] = True
@@ -229,7 +236,7 @@ def issue(path: Path, approval_ref: str, co_reference: str, route: str, source_r
 
 
 def _name_problem(record: Mapping[str, Any], tenant_name: Any) -> str | None:
-    """The record's bound tenant name against the name the create would type (Case 3 records only)."""
+    """The record's bound tenant name against the name the create would type (``NAME_BOUND_ROUTES`` only)."""
     bound = record.get("tenant_name")
     if not valid_tenant_name(bound):
         return "approval_tenant_name_missing"
@@ -257,15 +264,15 @@ def _problem(record: Mapping[str, Any] | None, co_reference: Any, route: Any, so
         return "approval_route_mismatch"
     if record.get("source_revision") != source_revision:
         return "approval_revision_drift"
-    if route == CASE3_ROUTE and (require_name or tenant_name is not None):
+    if route in NAME_BOUND_ROUTES and (require_name or tenant_name is not None):
         if tenant_name is None:
-            return "approval_tenant_name_missing"  # the caller named no tenant: a Case 3 approval is never consumed blind
+            return "approval_tenant_name_missing"  # the caller named no tenant: such an approval is never consumed blind
         return _name_problem(record, tenant_name)
     return None
 
 
 def tenant_name_problem(path: Path, approval_ref: str, co_reference: str, route: str, tenant_name: Any) -> str | None:
-    """None when the Case 3 approval is bound to exactly ``tenant_name``; else a reason code (fails closed). Read only."""
+    """None when the Case 3 / Surface-only approval is bound to exactly ``tenant_name``; else a reason code (fails closed). Read only."""
     try:
         records = _load(path)
     except _Unreadable:
@@ -275,7 +282,7 @@ def tenant_name_problem(path: Path, approval_ref: str, co_reference: str, route:
         return "approval_missing"
     if record.get("co_reference") != co_reference:
         return "approval_co_mismatch"
-    if route != CASE3_ROUTE or record.get("route") != CASE3_ROUTE:
+    if route not in NAME_BOUND_ROUTES or record.get("route") != route:
         return "approval_route_mismatch"
     return _name_problem(record, tenant_name)
 
@@ -284,7 +291,7 @@ def check(path: Path, approval_ref: str, co_reference: str, route: str, source_r
           now: datetime, *, tenant_name: str | None = None) -> str | None:
     """None when the approval is valid and unused for exactly this CO, route and revision; else a reason code.
 
-    The bound tenant name of a Case 3 approval is compared only when ``tenant_name`` is given."""
+    The bound tenant name (``NAME_BOUND_ROUTES``) is compared only when ``tenant_name`` is given."""
     try:
         records = _load(path)
     except _Unreadable:
@@ -314,7 +321,7 @@ def consume(path: Path, approval_ref: str, co_reference: str, route: str, source
             now: datetime, *, tenant_name: str | None = None) -> str | None:
     """Validate and mark the approval used (one approval, one create). None on success, else a reason code.
 
-    A Case 3 approval is consumed only for exactly its bound ``tenant_name`` (none given: refused)."""
+    A Case 3 or Surface-only approval is consumed only for exactly its bound ``tenant_name`` (none given: refused)."""
     with _lock:
         fd, locked = _acquire_file_lock(path)
         if fd is None:

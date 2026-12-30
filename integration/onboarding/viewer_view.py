@@ -541,7 +541,8 @@ def render_co(f: CoFacts, sources: Sources, *, days_before: int) -> str:
     rows.append(("Dashboard record", _chip(*record_text(f)) + (" " + escape(time_text(recorded))
                                                               if recorded and f.record != RECORD_NONE else "")))
     if f.record == RECORD_VERIFIED:
-        rows.append(("Account UUID", "Written to Salesforce and re-read" if f.uuid_written
+        rows.append(("Surface Account ID" if f.product == "Surface" else "Account UUID",  # Surface-only has no Account UUID
+                     "Written to Salesforce and re-read" if f.uuid_written
                      else "No confirmed write in the dashboard records"))
         rows.append(("Stage change", "Moved to " + escape(f.stage_read_back) + " and re-read" if f.stage_read_back
                      else "No confirmed stage change in the dashboard records"))

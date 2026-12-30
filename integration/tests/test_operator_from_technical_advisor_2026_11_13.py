@@ -73,7 +73,8 @@ class NameMatchTests(unittest.TestCase):
 
 class RouteHoursTests(unittest.TestCase):
     def test_ce_only_24_case3_90(self):
-        self.assertEqual(edit.ROUTE_SCAN_HOURS, {"case_2_new_ce_only": 24, "case_3_combined_baseline": 90})
+        self.assertEqual(edit.ROUTE_SCAN_HOURS, {"case_2_new_ce_only": 24, "case_3_combined_baseline": 90,
+                                                 "case_1_new_surface_only": 90})  # Surface-only 2026-12-30: as every Surface scan
         self.assertIn("Duration 24", edit.result_text(edit.VERIFIED, 24))
         self.assertIn("Duration 90", edit.result_text(edit.VERIFIED))
         self.assertIn("Add Operator Account", edit.result_text(edit.UNMATCHED, 24))

@@ -76,7 +76,7 @@ class ProductionApprovalTests(unittest.TestCase):
 
     def test_only_the_ce_only_and_case3_routes_can_be_approved(self):
         """Owner decision 2026-10-20: Case 3 (CO-0800) may be approved too; see test_case3_approval.py."""
-        for route in (EngineValue.CASE_1.value, "case_4_renew_surface_new_ce", "case_2_ce_only", "", None, 5):
+        for route in ("case_4_renew_surface_new_ce", "case_6_renew_both", "case_2_ce_only", "", None, 5):  # CASE_1: since 2026-12-30
             self.assertEqual(self.refusal(route=route), "route_not_ce_only")
         self.assertFalse(self.path.exists())
 

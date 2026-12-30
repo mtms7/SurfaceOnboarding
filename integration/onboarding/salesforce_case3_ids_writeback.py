@@ -21,10 +21,15 @@ CASE3_PRODUCT = "Surface & Credential Exposure"
 CASE3_TYPE = "New Product Onboarding"
 # The same two-field write after a verified production Surface renewal edit (owner 2026-11-03, CO-0829: a renewal CO has no IDs).
 SURFACE_RENEWAL_ROUTE = "surface_renewal"
-ROUTE_PAIRS = {CASE3_ROUTE: (CASE3_PRODUCT, CASE3_TYPE), SURFACE_RENEWAL_ROUTE: ("Surface", "Renewal of Existing Product")}
+# Owner request 2026-12-30 (CO-0920): after a verified Surface-only New create. Only the Surface Account ID (owner 2026-10-01: a
+# Surface-only CO never gets an Account UUID).
+SURFACE_NEW_ROUTE = "case_1_new_surface_only"
+ROUTE_PAIRS = {CASE3_ROUTE: (CASE3_PRODUCT, CASE3_TYPE), SURFACE_RENEWAL_ROUTE: ("Surface", "Renewal of Existing Product"),
+               SURFACE_NEW_ROUTE: ("Surface", "New Product Onboarding")}
+_ROUTE_REASONS = {SURFACE_RENEWAL_ROUTE: "route_not_surface_renewal", SURFACE_NEW_ROUTE: "route_not_surface_new"}
 # The fields each route writes and verifies. Owner decision 2026-12-15 (CO-0897): a Surface renewal CO needs only the Surface
 # Account ID; its Account UUID is left as it is (never written, never compared).
-ROUTE_FIELDS = {CASE3_ROUTE: (ID_FIELD, UUID_FIELD), SURFACE_RENEWAL_ROUTE: (ID_FIELD,)}
+ROUTE_FIELDS = {CASE3_ROUTE: (ID_FIELD, UUID_FIELD), SURFACE_RENEWAL_ROUTE: (ID_FIELD,), SURFACE_NEW_ROUTE: (ID_FIELD,)}
 
 _UUID = re.compile(r"[0-9a-f]{32}")
 _ID = re.compile(r"[0-9a-f]{24}")
@@ -56,8 +61,8 @@ def plan(environment: Any, route: Any, co_row: Any, verified: Any, source_revisi
         return _blocked("environment_not_named")
     if not isinstance(co_row, Mapping):
         return _blocked("co_row_unreadable")
-    if ROUTE_PAIRS.get(route) != (co_row.get("Onboarding_Product__c"), co_row.get("Onboarding_Type__c")):
-        return _blocked("route_not_surface_renewal" if route == SURFACE_RENEWAL_ROUTE else "route_not_case3_new")
+    if route not in ROUTE_PAIRS or ROUTE_PAIRS[route] != (co_row.get("Onboarding_Product__c"), co_row.get("Onboarding_Type__c")):
+        return _blocked(_ROUTE_REASONS.get(route, "route_not_case3_new"))
     if not isinstance(verified, Mapping):
         return _blocked("tenant_not_verified")
     fields = ROUTE_FIELDS[route]
@@ -110,7 +115,7 @@ def update_argv(write_plan: Any, co_salesforce_id: Any, target_org: Any) -> list
 
 def verify_after_write(row_after: Any, verified: Any, route: str = CASE3_ROUTE) -> str:
     """"verified", "mismatch" or "unreadable" for the CO row re-read after the write (every field of the route must equal the
-    tenant's: both for Case 3, the Surface Account ID only for a Surface renewal)."""
+    tenant's: both for Case 3, the Surface Account ID only for a Surface renewal or a Surface-only New)."""
     if not isinstance(verified, Mapping) or not isinstance(row_after, Mapping) or route not in ROUTE_FIELDS:
         return "unreadable"
     expected = {name: value for name, value in ((ID_FIELD, _norm(verified.get("account_id"), _ID)),

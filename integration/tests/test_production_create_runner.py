@@ -1147,7 +1147,7 @@ class GlueHygieneTests(unittest.TestCase):
         ran.assert_called_once_with(CO, REV, owner_go=True)
         for extra in ([], ["--co", CO], ["--co", CO, "--revision", REV, "--dry-run"],
                       ["--co", CO, "--revision", REV, "--production-dry-run"],
-                      ["--co", CO, "--revision", REV, "--route", "case_1_new_surface_only"]):
+                      ["--co", CO, "--revision", REV, "--route", "case_4_renew_surface_new_ce"]):
             with mock.patch.object(runner.sys, "argv", ["r", "--production-create", *extra]), \
                     mock.patch.object(runner, "run_production_create") as ran, self.assertRaises(SystemExit), \
                     contextlib.redirect_stderr(io.StringIO()):

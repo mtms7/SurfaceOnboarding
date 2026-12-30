@@ -34,6 +34,19 @@ def _on_off(boxes: Mapping[str, Any], key: str) -> str:
     return "On" if value else "Off"
 
 
+def _exposure(plan: Mapping[str, Any]) -> bool:
+    """True for a plan with Credential Exposure (Case 3), False for a Surface-only plan (owner request 2026-12-30, CO-0920). A plan
+    that carries only a part of the Leaked Credentials values is refused, never guessed."""
+    value = plan["checkboxes"]["leakedCredentialsAllowed"]
+    parts = ("Leaked Credentials scanning interval" in plan["selects"],
+             "Leaked Credentials scanned domains (Comma Separated Values)" in _normalized(plan["texts"]))
+    if value is False and not any(parts):
+        return False
+    if value is True and all(parts):
+        return True
+    raise ValueError("plan_shape_unexpected")
+
+
 def rows(plan: Mapping[str, Any]) -> list[dict[str, str]]:
     """The ordered rows of the form. Raises ValueError for any plan that lacks a value the form needs (fail closed)."""
     try:
@@ -57,8 +70,18 @@ def _rows(plan: Mapping[str, Any]) -> list[dict[str, str]]:
     def toggle(label: str, key: str, note: str = "") -> dict[str, str]:
         return _row(label, _on_off(boxes, key), note)
 
+    exposure = _exposure(plan)
+    if exposure:
+        leaked = [
+            toggle("Leaked Credentials", "leakedCredentialsAllowed", "Turn ON: the customer has Credential Exposure."),
+            _row("Leaked Credentials scanning interval", selects["Leaked Credentials scanning interval"]),
+            _row("Leaked Credentials scanned domains", texts["Leaked Credentials scanned domains (Comma Separated Values)"],
+                 "The one CE email domain from Salesforce.")]
+    else:
+        leaked = [toggle("Leaked Credentials", "leakedCredentialsAllowed", "Keep it OFF: this CO has no Credential Exposure. Its "
+                                                                           "interval and domains stay as the form shows them.")]
     return [
-        _row("Company name", texts["Company name"], "The account name as in Salesforce. Case 3 has no ' - CE Only' suffix."),
+        _row("Company name", texts["Company name"], "The account name as in Salesforce. A tenant with Surface has no ' - CE Only' suffix."),
         _row("Account Type", selects["Account Type"]),
         _row("Company primary domain", texts["Company primary domain"], "The main domain: a registered domain, not a subdomain."),
         optional("Alternate Domains", "Alternate Domains (Comma Separated Values)", "Only domains listed on the CO."),
@@ -82,10 +105,7 @@ def _rows(plan: Mapping[str, Any]) -> list[dict[str, str]]:
         toggle("Multiple users", "multipleUsersAllowed"),
         toggle("API access", "apiAccessAllowed"),
         toggle("Phishing", "phishingEnabled"),
-        toggle("Leaked Credentials", "leakedCredentialsAllowed", "Turn ON: the customer has Credential Exposure."),
-        _row("Leaked Credentials scanning interval", selects["Leaked Credentials scanning interval"]),
-        _row("Leaked Credentials scanned domains", texts["Leaked Credentials scanned domains (Comma Separated Values)"],
-             "The one CE email domain from Salesforce."),
+        *leaked,
         toggle("Include Provisioning", "provisioningEnabled"),
         toggle("Include subdomains", "subDomainsNumberAllowed"),
         toggle("Automated discovery", "automatedDiscoveryEnabled", "Open Advanced options first. OFF by default (Guru)."),
@@ -104,12 +124,23 @@ def _rows(plan: Mapping[str, Any]) -> list[dict[str, str]]:
         _row("Number of subdomains", texts["Number of subdomains"], "From the licence (Go 500, Prime 1000, plus add-ons)."),
         _row("Start date", plan["license_start"].isoformat(), "The day you enter it: if that is not this date, use that day."),
         _row("Expiration date", plan["license_end"].isoformat(), "The Surface subscription end."),
-        _row("SpyCloud", "On", "Not on the form: the server sets it. Check it reads ON after the create.", LEAVE),
+        *([_row("SpyCloud", "On", "Not on the form: the server sets it. Check it reads ON after the create.", LEAVE)] if exposure else []),
     ]
 
 
-def after_steps(tenant_name: str, co: str) -> list[str]:
-    """The manual steps around the create, including the HAR capture that teaches the automation the real Case 3 create."""
+def after_steps(tenant_name: str, co: str, exposure: bool = True) -> list[str]:
+    """The manual steps around the create, including the HAR capture that teaches the automation the real Case 3 create.
+
+    ``exposure`` False: a Surface-only CO, which gets only the Surface Account ID (owner 2026-10-01) and has no CE scan."""
+    if not exposure:
+        return [
+            "Click Confirm in BackOffice yourself, once. Do not click it again whatever happens.",
+            "Search the new tenant by its exact name: " + tenant_name + ". Open its details and copy the Account ID (UID).",
+            "In Salesforce on " + co + ": write the UID into Surface_Account_ID__c. Leave Account_UUID__c empty. Then move the "
+            "Onboarding Stage to Account Scanning and Mark as Current Onboarding Stage.",
+            "The Surface scan takes 3 hours or longer: the next day confirm it completed with real results (subdomains, findings).",
+            "Then create the primary user (tenant, user management, new admin user) and move the stage to User Created.",
+        ]
     return [
         "Before you click Confirm: in Chrome press F12, open the Network tab, tick Preserve log, and keep DevTools open.",
         "Click Confirm in BackOffice yourself, once. Do not click it again whatever happens; tell Claude instead.",

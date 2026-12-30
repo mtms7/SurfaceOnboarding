@@ -138,7 +138,7 @@ class GateTests(Base):
         self.refuses("operator_not_owner", operator="someone.else@example.test")
         self.refuses("approval_revision_drift", row=row(LastModifiedDate="2026-10-22T10:00:00.000+0000"))
         self.refuses("route_not_ce_only_new", row=row(Onboarding_Type__c="Renewal"))
-        self.refuses("route_not_ce_only_new", row=row(Onboarding_Product__c="Surface"))
+        self.refuses("approval_route_mismatch", row=row(Onboarding_Product__c="Surface"))  # a route since 2026-12-30, not this one
         self.refuses("salesforce_not_fresh", row_fresh=False)
         self.refuses("salesforce_session_not_ready", sf_ready=False)
         self.refuses("clone_stale", clone=None)

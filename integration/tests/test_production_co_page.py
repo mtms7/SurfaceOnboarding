@@ -20,7 +20,8 @@ REF = "CO-0798"
 COMMENTS = "DealHub subscription 2026-10-18 - 2027-10-17 approved"
 ROW = {"Name": REF, "Account_Name__c": "Advanced Technology International", "Account_UUID__c": None,
        "Onboarding_Product__c": dashboard.CE_ROUTE_PRODUCT, "Onboarding_Type__c": dashboard.CE_ROUTE_TYPE,
-       "Onboarding_Approval_Status__c": "Approved", "Email_Domains__c": "@ati.example", "Onboarding_Comments__c": COMMENTS}
+       "Onboarding_Approval_Status__c": "Approved", "Email_Domains__c": "@ati.example", "Onboarding_Comments__c": COMMENTS,
+       "LastModifiedDate": "2026-10-16T10:00:00.000+0000"}
 STARTS = {REF: "2026-10-18"}
 FIELD_ROWS = ("Company name", "Account Type", "Company primary domain", "User email domains", "Country", "Primary user", "First name",
               "Last name", "Organization Email", "Leaked Credentials", "Leaked Credentials scanning interval",
@@ -224,9 +225,9 @@ class VerdictTests(PageBase):
         self.assertIn("Ready to onboard", self.page(match=base.match("not_in_production")))
 
     def test_not_ce_only_is_not_applicable_but_keeps_one_match_line(self):
-        other = {**ROW, "Onboarding_Product__c": "Surface", "Onboarding_Type__c": "New Product Onboarding"}
+        other = {**ROW, "Onboarding_Product__c": "Surface & Credential Exposure", "Onboarding_Type__c": "Renewal of Existing Product"}
         page = self.page(row=other)
-        self.assertIn("Not applicable", self.banner(page))
+        self.assertIn("No automated route", self.banner(page))
         self.assertIn("Production match:", page)
         self.assertNotIn("Enter in BackOffice", page)
 

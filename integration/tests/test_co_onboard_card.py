@@ -148,7 +148,8 @@ class ChecklistTests(unittest.TestCase):
 
 ROW_READY = {"Name": "CO-0780", "Account_Name__c": "State Land Service", "Account_UUID__c": None,
              "Onboarding_Product__c": dashboard.CE_ROUTE_PRODUCT, "Onboarding_Type__c": dashboard.CE_ROUTE_TYPE,
-             "Onboarding_Approval_Status__c": "Approved", "Onboarding_Stage__c": "New", "Email_Domains__c": "@vzd.example"}
+             "Onboarding_Approval_Status__c": "Approved", "Onboarding_Stage__c": "New", "Email_Domains__c": "@vzd.example",
+             "LastModifiedDate": "2026-10-16T10:00:00.000+0000"}
 ROW_NOT_READY = {**ROW_READY, "Onboarding_Approval_Status__c": "Pending", "Onboarding_Stage__c": "New"}
 
 

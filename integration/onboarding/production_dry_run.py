@@ -34,7 +34,9 @@ _NO_REPLY = {"status": 0, "total": None, "rows": None}
 
 
 def _strings(value: object) -> list[str]:
-    return [x for x in value if isinstance(x, str)][:50] if isinstance(value, list) else []
+    """Every string of a list. Never cut short (2026-12-30): production tenants hold more than 50 alternate domains (CO-0829: 71),
+    and a domain left out of the comparison would hide a duplicate."""
+    return [x for x in value if isinstance(x, str)] if isinstance(value, list) else []
 
 
 def search_reply(status: object, body: object) -> dict[str, Any]:
@@ -339,6 +341,12 @@ ALTERNATE_DOMAINS_LABEL = "Alternate Domains (Comma Separated Values)"
 OPTIONAL_TEXT_LABELS = (ALTERNATE_DOMAINS_LABEL,)
 _DOMAIN_ITEM = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
 OPERATOR_LABEL = "Select Operator Accounts"
+# Surface-only (owner request 2026-12-30, CO-0920): with Leaked Credentials OFF the form keeps these two controls but disables them, so
+# they are never typed or chosen: the domains field must read blank and the interval must read its default.
+LC_TOGGLE = "leakedCredentialsAllowed"
+LC_DOMAINS_LABEL = "Leaked Credentials scanned domains (Comma Separated Values)"
+LC_INTERVAL_SELECT = "leakedCredentialsScanningInterval"
+UNSET_OPTIONS = frozenset({"none", ""})  # nothing scheduled: the first of the four options, or no option chosen (case ignored)
 SCAN_NOW_LABEL = "Scan now"
 SELECT_NAMES = ("accountType", "accountCountry", "scanningInterval", "leakedCredentialsScanningInterval", "licenseType")
 EXPECTED_OPTION_COUNTS = {"accountType": 3, "accountCountry": 251, "scanningInterval": 4,
@@ -381,6 +389,7 @@ class IntendedForm:
     dates: tuple[tuple[str, date], ...]
     scan_now: bool | None
     advanced_texts: tuple[tuple[str, str], ...] = ()  # Surface plans only: (label, value); empty for CE-only
+    unset_selects: tuple[str, ...] = ()  # Surface-only plans: never chosen, verified to still read one of ``UNSET_OPTIONS``
 
 
 def map_plan(plan: Mapping[str, Any], select_names: Mapping[str, str], early_labels: tuple[str, ...]) -> IntendedForm:
@@ -408,17 +417,23 @@ def map_plan(plan: Mapping[str, Any], select_names: Mapping[str, str], early_lab
             if alternate_domains(value) is None:
                 raise MappingError("alternate_domains_invalid")
         texts.append((canonical, value))
-    if {label for label, _ in texts} - set(OPTIONAL_TEXT_LABELS) != set(TEXT_LABELS):
+    # Leaked Credentials OFF: only when the plan says exactly False AND carries neither the domains nor the interval. A plan with
+    # one of the two, or with the switch ON or missing, still needs both (the checks below refuse it).
+    lc_off = (isinstance(raw_boxes, Mapping) and raw_boxes.get(LC_TOGGLE) is False
+              and LC_DOMAINS_LABEL not in {label for label, _ in texts}
+              and LC_INTERVAL_SELECT not in {select_names.get(label) for label in raw_selects})
+    required = set(TEXT_LABELS) - ({LC_DOMAINS_LABEL} if lc_off else set())
+    if {label for label, _ in texts} - set(OPTIONAL_TEXT_LABELS) != required:
         raise MappingError("text_labels_incomplete")
     typed = {label for label, _ in texts}
-    blanks = tuple(label for label in BLANK_LABELS if label not in typed)
+    blanks = tuple(label for label in (*BLANK_LABELS, *((LC_DOMAINS_LABEL,) if lc_off else ())) if label not in typed)
     selects = []
     for dev_label, option in raw_selects.items():
         name = select_names.get(dev_label)
         if name not in SELECT_NAMES or not isinstance(option, str) or not option:
             raise MappingError("unmapped_select")
         selects.append((name, option, dev_label in early_labels))
-    if {name for name, _o, _e in selects} != set(SELECT_NAMES):
+    if {name for name, _o, _e in selects} != set(SELECT_NAMES) - ({LC_INTERVAL_SELECT} if lc_off else set()):
         raise MappingError("selects_incomplete")
     toggles, targets, scan_now = [], [], None
     for key, target in raw_boxes.items():
@@ -447,7 +462,8 @@ def map_plan(plan: Mapping[str, Any], select_names: Mapping[str, str], early_lab
             raise MappingError("fill_value_invalid")
         advanced_texts.append((label, value))
     return IntendedForm(tuple(texts), blanks, tuple(selects), tuple(toggles), tuple(targets),
-                        (("license_start", start), ("license_end", end)), scan_now, tuple(advanced_texts))
+                        (("license_start", start), ("license_end", end)), scan_now, tuple(advanced_texts),
+                        (LC_INTERVAL_SELECT,) if lc_off else ())
 
 
 def alternate_domains(value: object) -> tuple[str, ...] | None:
@@ -466,6 +482,7 @@ def field_keys(intended: IntendedForm) -> list[str]:
     keys = [f"text.{slug(label)}" for label, _ in intended.texts]
     keys += [f"blank.{slug(label)}" for label in intended.blanks]
     keys += [f"select.{name}" for name, _o, _e in intended.selects]
+    keys += [f"select.{name}" for name in intended.unset_selects]
     keys += [f"toggle.{name}" for name, _t in intended.toggles]
     keys += [f"date.{key}" for key, _ in intended.dates]
     keys += [f"advanced_text.{slug(label)}" for label, _ in intended.advanced_texts]
@@ -497,6 +514,10 @@ def compare_reads(intended: IntendedForm, reads: Mapping[str, Any],
         want = overrides.get(name, option)
         actual = selects.get(name)
         result[f"select.{name}"] = "pass" if isinstance(actual, str) and " ".join(actual.split()) == want else "fail"
+    for name in intended.unset_selects:
+        actual = selects.get(name)
+        result[f"select.{name}"] = ("pass" if isinstance(actual, str) and " ".join(actual.split()).casefold() in UNSET_OPTIONS
+                                    else "fail")
     for name, target in intended.toggles:
         result[f"toggle.{name}"] = "pass" if toggles.get(name) is target else "fail"
     for key, _value in intended.dates:

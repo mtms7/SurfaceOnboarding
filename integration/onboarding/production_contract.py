@@ -49,8 +49,9 @@ _DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0
 class _Shape:
     """An expected value described by a predicate (dates and values the contract only constrains by form)."""
 
-    def __init__(self, name: str, test: Callable[[Any], bool]) -> None:
+    def __init__(self, name: str, test: Callable[[Any], bool], optional: bool = False) -> None:
         self.name, self._test = name, test
+        self.optional = optional  # create body only: the key may also be absent; when present its value must match
 
     def matches(self, value: Any) -> bool:
         try:
@@ -185,11 +186,13 @@ def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
 
 
 def compare_payload(expected: Mapping[str, Any], observed: Any) -> list[str]:
-    """Mismatching field NAMES (sorted): wrong, wrong-typed or missing; keys not in ``expected`` as ``unexpected:<name>``."""
+    """Mismatching field NAMES (sorted): wrong, wrong-typed or missing; keys not in ``expected`` as ``unexpected:<name>``.
+    An ``optional`` shape may be absent, never wrong."""
     if not isinstance(observed, Mapping):
         return sorted(expected)
     flat = _flatten(observed)
-    names = [name for name, want in expected.items() if name not in flat or not _same(want, flat[name])]
+    names = [name for name, want in expected.items()
+             if (not _same(want, flat[name]) if name in flat else getattr(want, "optional", False) is not True)]
     names += [f"unexpected:{name}" for name in flat if name not in expected]
     return sorted(names)
 
@@ -229,7 +232,7 @@ READBACK_PICK_PATHS = tuple(dict.fromkeys(
      "leakedCredentialsScanningInterval", "userEmailDomains", "accountLicense.assetsNumber", "accountLicense.domainsNumber",
      "accountLicense.subDomainsNumber", "accountLicense.leakedCredentialsAllowed", "accountLicense.provisioningEnabled",
      "accountLicense.notificationsAllowed", "accountLicense.multipleUsersAllowed", "accountLicense.apiAccessAllowed",
-     "accountLicense.phishingEnabled", "leakedCredentialsSettings.spyCloudSettings.enabled",
+     "accountLicense.phishingEnabled", "leakedCredentialsSettings.spyCloudSettings.enabled", "alternateDomains",
      *(path for paths in ROW_PATHS.values() for path in paths)]))
 
 
@@ -420,7 +423,7 @@ def build_readback_body(name: str) -> dict[str, Any]:
 
 def _pick_ok(value: Any) -> bool:
     return (value is None or isinstance(value, (str, int, float, bool))
-            or (isinstance(value, list) and len(value) <= 50 and all(isinstance(x, str) for x in value)))
+            or (isinstance(value, list) and len(value) <= 200 and all(isinstance(x, str) for x in value)))
 
 
 def readback_reply(status: Any, body: Any) -> dict[str, Any]:

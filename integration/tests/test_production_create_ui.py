@@ -155,7 +155,7 @@ class GateTests(Base):
         self.refuses("operator_not_owner", operator="someone.else@example.com")
         self.refuses("operator_not_owner", operator=None)
         self.refuses("approval_revision_drift", row=row(LastModifiedDate="2026-10-17T10:00:00.000+0000"))
-        self.refuses("route_not_ce_only_new", row=row(Onboarding_Product__c="Surface"))
+        self.refuses("tenant_name_not_confirmed", row=row(Onboarding_Product__c="Surface"))  # a route since 2026-12-30, not this one
         self.refuses("route_not_ce_only_new", row=row(Onboarding_Type__c="Renewal"))
         self.refuses("salesforce_not_fresh", row_fresh=False)
         self.refuses("salesforce_not_fresh", row=None)

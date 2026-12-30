@@ -41,6 +41,10 @@ CASE3_ENGINE = production_approval.CASE3_ROUTE
 SURFACE_RENEWAL_PRODUCT = "Surface"
 SURFACE_RENEWAL_TYPE = "Renewal of Existing Product"
 SURFACE_RENEWAL_ENGINE = production_approval.SURFACE_RENEWAL_ROUTE
+# Owner request 2026-12-30 (CO-0920): the Surface-only New create (no Credential Exposure, so no email domain).
+SURFACE_NEW_PRODUCT = "Surface"
+SURFACE_NEW_TYPE = "New Product Onboarding"
+SURFACE_NEW_ENGINE = production_approval.SURFACE_NEW_ROUTE
 APPROVED = "Approved"
 ISSUERS_ENV = "SURFACE_ONBOARDING_APPROVAL_ISSUERS"
 ALLOWED_USERS_ENV = "SURFACE_DASHBOARD_ALLOWED_USERS"  # fallback only when it holds exactly one address
@@ -108,12 +112,12 @@ def issuer_allow_list(environ: Mapping[str, str]) -> frozenset[str]:
 
 
 def default_approval_ref(co: str, now: datetime, route: str = CE_ENGINE) -> str:
-    prefix = {CASE3_ENGINE: "PROD-C3-", SURFACE_RENEWAL_ENGINE: "PROD-SR-"}.get(route, "PROD-CE-")
+    prefix = {CASE3_ENGINE: "PROD-C3-", SURFACE_RENEWAL_ENGINE: "PROD-SR-", SURFACE_NEW_ENGINE: "PROD-SN-"}.get(route, "PROD-CE-")
     return prefix + co.removeprefix("CO-") + "-" + now.astimezone(timezone.utc).strftime("%Y%m%d")
 
 
 def route_for_row(row: Mapping[str, Any] | None) -> str | None:
-    """The approvable route of a CO row (CE-only New, Case 3 or the Surface renewal), else None."""
+    """The approvable route of a CO row (CE-only New, Case 3, Surface-only New or the Surface renewal), else None."""
     if not isinstance(row, Mapping):
         return None
     pair = (row.get("Onboarding_Product__c"), row.get("Onboarding_Type__c"))
@@ -121,6 +125,8 @@ def route_for_row(row: Mapping[str, Any] | None) -> str | None:
         return CE_ENGINE
     if pair == (CASE3_PRODUCT, CASE3_TYPE):
         return CASE3_ENGINE
+    if pair == (SURFACE_NEW_PRODUCT, SURFACE_NEW_TYPE):
+        return SURFACE_NEW_ENGINE
     if pair == (SURFACE_RENEWAL_PRODUCT, SURFACE_RENEWAL_TYPE):
         return SURFACE_RENEWAL_ENGINE
     return None
@@ -142,9 +148,9 @@ def _valid_domains(raw: Any) -> bool:
 
 
 def eligibility_problem(row: Mapping[str, Any] | None, co: str) -> str | None:
-    """None when the row is the CE-only New route or Case 3 (Surface & Credential Exposure New), Approved, valid email
-    domains (CE-only one or more; Case 3 exactly one, and a valid main domain), no UUID (Case 3 also no Surface Account ID),
-    with a revision."""
+    """None when the row is the CE-only New route, Case 3 (Surface & Credential Exposure New) or Surface-only New, Approved, valid
+    email domains (CE-only one or more; Case 3 exactly one; Surface-only none needed), a valid main domain (Case 3 and Surface-only),
+    no UUID (Case 3 and Surface-only also no Surface Account ID), with a revision."""
     if not isinstance(row, Mapping) or row.get("Name") != co:
         return "co_not_found"
     route = route_for_row(row)
@@ -157,15 +163,15 @@ def eligibility_problem(row: Mapping[str, Any] | None, co: str) -> str | None:
             return "main_domain_missing"
         revision = row.get("LastModifiedDate")
         return None if isinstance(revision, str) and revision.strip() else "source_revision_missing"
-    if route == CASE3_ENGINE and not _one_domain(row.get("Main_Domain__c")):
+    if route in (CASE3_ENGINE, SURFACE_NEW_ENGINE) and not _one_domain(row.get("Main_Domain__c")):
         return "main_domain_missing"
-    if not (_valid_domains if route == CE_ENGINE else _one_domain)(row.get("Email_Domains__c")):
+    if route != SURFACE_NEW_ENGINE and not (_valid_domains if route == CE_ENGINE else _one_domain)(row.get("Email_Domains__c")):
         return "email_domain_not_single" if route != CE_ENGINE else "email_domain_invalid"
     uuid = row.get("Account_UUID__c")
     if uuid is not None and (not isinstance(uuid, str) or uuid.strip()):
         return "account_uuid_present"
     surface_id = row.get("Surface_Account_ID__c")
-    if route == CASE3_ENGINE and surface_id is not None and (not isinstance(surface_id, str) or surface_id.strip()):
+    if route in (CASE3_ENGINE, SURFACE_NEW_ENGINE) and surface_id is not None and (not isinstance(surface_id, str) or surface_id.strip()):
         return "surface_account_id_present"
     revision = row.get("LastModifiedDate")
     if not isinstance(revision, str) or not revision.strip():
@@ -178,7 +184,7 @@ def default_tenant_names_path() -> Path:
 
 
 def case3_tenant_name(row: Mapping[str, Any], co: str, names_path: Path) -> str:
-    """The tenant name a Case 3 create would type: the account display name, or the owner-confirmed short name when the
+    """The tenant name a Case 3 or Surface-only create would type: the account display name, or the owner-confirmed short name when the
     full name is over the limit. Refuses (nothing guessed) when a long name is unconfirmed or the name file is unreadable."""
     from tools.attended_ce_only_playwright import surface_names  # same display-name rule as the create (lazy: heavy module)
     try:
@@ -265,7 +271,7 @@ def _run(argv: Sequence[str], reader: Reader, now_fn: Callable[[], datetime], en
         raise Refuse("invalid_approval_ref")
     revision = str(row["LastModifiedDate"]).strip()  # type: ignore[index]
     tenant_name = (case3_tenant_name(row, co, tenant_names_path or default_tenant_names_path())  # type: ignore[arg-type]
-                   if route == CASE3_ENGINE else None)
+                   if route in production_approval.NAME_BOUND_ROUTES else None)
     lifetime = timedelta(days=args.lifetime_days)
     expires = (now + lifetime).strftime(_STAMP)
     print(f"CO: {co}", file=out)

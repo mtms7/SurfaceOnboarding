@@ -78,7 +78,7 @@ class ApprovalPairTests(unittest.TestCase):
             self.assertEqual(self.check(route=CE), "approval_route_mismatch")
 
     def test_other_routes_are_still_refused(self):
-        for route in (EngineValue.CASE_1.value, "case_2_ce_only", "", None, 5):
+        for route in ("case_4_renew_surface_new_ce", "case_2_ce_only", "", None, 5):  # CASE_1: approvable since 2026-12-30
             with self.assertRaises(pa.ApprovalRefused) as raised:
                 self.issue(route=route)
             self.assertEqual(raised.exception.reason, "route_not_ce_only", route)
@@ -121,7 +121,8 @@ class IssueToolCase3Tests(unittest.TestCase):
         self.assertIsNone(tool.eligibility_problem(dict(ROW), CO))
         self.assertEqual(tool.route_for_row(dict(ROW)), CASE3)
         self.assertEqual(tool.route_for_row({**ROW, "Onboarding_Product__c": "Credential Exposure"}), CE)
-        self.assertIsNone(tool.route_for_row({**ROW, "Onboarding_Product__c": "Surface"}))
+        self.assertEqual(tool.route_for_row({**ROW, "Onboarding_Product__c": "Surface"}), "case_1_new_surface_only")  # 2026-12-30
+        self.assertIsNone(tool.route_for_row({**ROW, "Onboarding_Type__c": "Renewal of Existing Product"}))
 
     def test_case3_refusals(self):
         cases = (("main_domain_missing", {"Main_Domain__c": None}), ("main_domain_missing", {"Main_Domain__c": "not a domain"}),

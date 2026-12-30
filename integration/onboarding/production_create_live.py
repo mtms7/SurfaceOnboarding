@@ -53,6 +53,8 @@ LIVE_REASONS = frozenset({
     # Case 3 live create (path B, owner go 2026-10-22): the approval bound to the tenant name, the IDs, the tier rule.
     "approval_tenant_name_drift", "approval_tenant_name_missing", "tenant_name_not_confirmed", "surface_account_id_present",
     "approval_route_mismatch", "approval_co_mismatch", "approval_ref_mismatch", "case3_tier_values_mismatch", "tier_unknown",
+    # Many domains (owner request 2026-12-30, CO-0920): more than one run can search live before its reads go stale.
+    "duplicate_check_too_many_domains",
 })
 
 
@@ -123,7 +125,7 @@ def redact_create_body(raw: Any, expected: Mapping[str, Any]) -> tuple[dict[str,
     kept: dict[str, Any] = {}
     matched: set[str] = set()
     for name, value in production_contract._flatten(body).items():
-        if value is None or isinstance(value, (bool, int, float)) or (isinstance(value, list) and not value):
+        if value is None or isinstance(value, (bool, int, float)) or (isinstance(value, (list, dict)) and not value):
             kept[name] = value
         elif name in NON_IDENTIFYING_TEXT and isinstance(value, str) and len(value) <= MAX_KEPT_TEXT:
             kept[name] = value
@@ -491,6 +493,15 @@ def live_duplicate_problem(name_reply: object, domain_reply: object, demo_reply:
         if not isinstance(row, Mapping) or _norm(row.get("name")) == target or not production_dry_run.retired_row(row):
             return "duplicate_in_production"
     return production_dry_run.demo_verdict(demo_reply)
+
+
+def live_row_named(name_reply: object, names: tuple[str, ...]) -> bool:
+    """The name search returned a tenant that is not retired and carries one of ``names`` exactly. It can only stop a create: an
+    unreadable reply is judged by ``live_duplicate_problem``."""
+    rows = name_reply.get("rows") if isinstance(name_reply, Mapping) else None
+    wanted = {_norm(name) for name in names} - {""}
+    return any(isinstance(row, Mapping) and _norm(row.get("name")) in wanted and not production_dry_run.retired_row(row)
+               for row in (rows if isinstance(rows, list) else ()))
 
 
 def _norm(value: object) -> str:

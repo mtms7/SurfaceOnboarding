@@ -21,8 +21,8 @@ the owner's per-CO action (here: the request, then SSO and MFA).
 
 ## How it works
 
-1. VM page, production CO view: an "Onboard in production" button (labelled "Start onboarding on my PC" until r50, owner report 2026-12-18) (only when switched on and the CO is Approved, CE-only New or Case 3
-   New, and not already created) posts `reference` to `/attended/remote-start-request`.
+1. VM page, production CO view: an "Onboard in production" button (labelled "Start onboarding on my PC" until r50, owner report 2026-12-18) (only when switched on and the CO is Approved, CE-only New, Case 3 New,
+   Surface-only New (since r54, 2026-12-30, CO-0920) or the Surface renewal, and not already created) posts `reference` to `/attended/remote-start-request`.
 2. The VM dashboard writes `<state>/remote-start-request.json` (CO, operator, time, 5-minute expiry, random nonce) and one log line.
 3. The PC dashboard (only when started with `-RemoteStart -ProductionSessions`) polls every 20 s over the **same restricted forced-command SSH
    key** as the clone push, sending an HMAC-signed bundle of one file (producer `desktop-remote-poll`). The VM answers one line:
@@ -31,6 +31,8 @@ the owner's per-CO action (here: the request, then SSO and MFA).
    at most 3 per hour, a signed-in owner session on the PC dashboard, and the live CO revision equals the one the owner saw), then runs the
    dashboard's own create path (`create_ui.remote_start_values` builds the same single-use token the page button would, then
    `create_ui.handle_create_post` re-evaluates every gate) with the owner as operator.
+   A CO without a button never shows a general "Runs on your PC" card while the switch is on: the page says the exact reason and its
+   code (`remote_start_problem`, `REMOTE_START_REFUSAL_TEXT`). `RouteCoverageTests` pins this for every Product and Type.
 5. The runner opens the BackOffice window; the owner signs in with SSO and MFA (15-minute wait, as today). The result words reach the VM
    page through the existing records push.
 
@@ -59,7 +61,20 @@ the owner's per-CO action (here: the request, then SSO and MFA).
 The open question "force a fresh BackOffice sign-in per remote start?" was answered yes on 2026-10-27 and is built (G9). A side effect: a
 remote start opens its own new Chrome window and closes it at the end, instead of reusing the warm automation window.
 
+## The button only where the PC would accept the CO (2026-12-30)
+
+`remote_start_problem` now also uses the PC's own row rule (`issue_production_approval.eligibility_problem`) and the published data: a known
+duplicate, an earlier attempt, a used or expired approval, a US / IL region, a network in Alternate Domains, a licence that starts more than
+2 days from now. Each has its own words on the page. Only a definite "no" hides the button; anything the VM does not know is left to the PC.
+Another CO with an open approval is a note beside the button, because the VM's copy can be one hour old. On the PC, the one-click flow runs
+the duplicate and earlier-attempt gates before it records an approval, so a refused CO no longer blocks the others.
+
+Still open: a refusal on the PC after the click is not shown on the VM.
+
 ## Not done / limits
+
+* Only one account can start a run (G2). Owner decision 2026-12-30: every admin and super admin, each signing in on their own PC; see docs/73,
+  "Next release".
 
 * An approval is recorded before the later gates (sessions, clone freshness, prior attempt) run, in the remote flow exactly as with the
   button, so a request that then fails a later gate leaves a valid one-CO approval (7 days) behind.

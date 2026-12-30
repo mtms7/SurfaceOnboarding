@@ -309,6 +309,13 @@ def duplicate_precheck(payload: Mapping[str, Any], tenant_name: str, co_domains:
             "alternate_domains_available": any("alternate_domains" in tenant for tenant in tenants)}
 
 
+def live_tenant_named(payload: Mapping[str, Any], names: Any) -> bool:
+    """A tenant that is not retired carries one of ``names`` exactly (case and spacing ignored)."""
+    keys = {_name_key(name) for name in names or ()} - {""}
+    return any(isinstance(tenant, dict) and _name_key(tenant.get("account_name")) in keys and not retired_clone_tenant(tenant)
+               for tenant in payload.get("tenants") or ())
+
+
 PRODUCTION_GATE_MAX_AGE = timedelta(hours=6)  # the collector refreshes hourly; older data is not trusted for a gate
 
 

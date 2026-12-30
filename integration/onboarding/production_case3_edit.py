@@ -22,7 +22,8 @@ SCAN_HOURS_TEXT = str(SCAN_HOURS)
 # Owner decision 2026-11-13 (CO-0845 HAR): the same Edit Account also runs after a CE-only create, with the Technical Advisor's
 # operator and Maximum scan Duration 24 h; anything with Surface keeps 90 h.
 CE_ONLY_SCAN_HOURS = 24
-ROUTE_SCAN_HOURS = {"case_2_new_ce_only": CE_ONLY_SCAN_HOURS, "case_3_combined_baseline": SCAN_HOURS}
+ROUTE_SCAN_HOURS = {"case_2_new_ce_only": CE_ONLY_SCAN_HOURS, "case_3_combined_baseline": SCAN_HOURS,
+                    "case_1_new_surface_only": SCAN_HOURS}
 OPERATOR_SUFFIX = " Operator"  # seen for Frank Hoeffle (CO-0800) and Yusuf Hassan (CO-0757)
 STEP = "bo_edit"  # the step name of the result lines in ``case3_followup.WRITES_FILE``
 _PERSON = re.compile(r"[^\W\d_](?:[^\W\d_]|[ .'\-]){1,78}[^\W\d_.]?")

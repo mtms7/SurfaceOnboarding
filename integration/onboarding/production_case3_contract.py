@@ -36,6 +36,9 @@ LICENSE_ALLOWS_ON = ("notificationsAllowed", "multipleUsersAllowed", "apiAccessA
 
 _DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# Passed (by identity) as ``ce_email_domains`` ONLY by the Surface-only contract (``production_surface_contract``): the tenant has no
+# Credential Exposure. None, "" or an empty list from a Case 3 CO still refuse ``email_domain_not_single``.
+NO_CREDENTIAL_EXPOSURE = object()
 
 
 def _tier_values(intended: Mapping[str, Any]) -> tuple[str, int]:
@@ -97,7 +100,7 @@ def case3_intended(*, tenant_name: Any, main_domain: Any, ce_email_domains: Any,
     main = _one_domain(main_domain)
     if main is None:
         raise ValueError("main_domain_invalid")
-    leaked = _email_domain(ce_email_domains)
+    leaked = None if ce_email_domains is NO_CREDENTIAL_EXPOSURE else _email_domain(ce_email_domains)
     user_email = _one_domain(user_email_domain)
     if user_email is None:
         raise ValueError("user_email_domain_invalid")

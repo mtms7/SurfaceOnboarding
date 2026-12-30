@@ -261,9 +261,10 @@ class CliTests(unittest.TestCase):
             self.assertNotEqual(code, None)
             called.assert_not_called()
 
-    def test_the_live_create_cli_takes_only_the_ce_only_and_case_3_routes(self):
-        # Path B (owner go 2026-10-22): Case 3 is selectable for the guarded live create (the locks still decide); any other is not.
-        argv = ["runner", "--production-create", "--co", CO, "--revision", REV, "--route", "case_1_new_surface_only", "--owner-go"]
+    def test_the_live_create_cli_takes_only_the_three_new_routes(self):
+        # Path B (owner go 2026-10-22) and Surface-only (owner request 2026-12-30): selectable, the locks still decide; no other is.
+        self.assertEqual(set(runner.PRODUCTION_CREATE_ROUTES), {CE, CASE3, "case_1_new_surface_only"})
+        argv = ["runner", "--production-create", "--co", CO, "--revision", REV, "--route", "case_4_renew_surface_new_ce", "--owner-go"]
         with mock.patch.object(sys, "argv", argv), mock.patch.object(runner, "run_production_create") as called:
             with self.assertRaises(SystemExit):
                 runner.main()

@@ -257,9 +257,29 @@ class VmRequestRouteTests(snap.SnapshotDashboardCase):
             self.assertIn(self.post_request(reference="CO-1; x")[0], (400, 409))
         self.assertFalse(self.request_file().exists())
 
-    def test_an_unsupported_route_is_refused(self):
+    def renewal(self):
+        """CO-0002 as a renewal with Credential Exposure: a Product and Type without an automated production route."""
+        real = dashboard.detail_row
+
+        def read(reference, *args, **kwargs):
+            row = real(reference, *args, **kwargs)
+            return {**row, "Onboarding_Product__c": "Surface & Credential Exposure",
+                    "Onboarding_Type__c": "Renewal of Existing Product"} if reference == "CO-0002" else row
+        return patch.object(dashboard, "detail_row", read)
+
+    def test_a_surface_only_co_can_be_requested_and_has_the_button(self):
+        # Owner report 2026-12-30 (CO-0920): the VM page of a Surface-only CO only said "Runs on your PC".
         with self.on():
-            status, _, body = self.post_request(reference="CO-0002")  # Surface only: no automated production create
+            _, _, page = self.request("GET", "/co/CO-0002?env=prod", {dashboard.PROXY_IDENTITY_HEADER: OWNER})
+            status, _, _ = self.post_request(reference="CO-0002")
+        self.assertIn(PATH, page)
+        self.assertNotIn("Runs on your PC", page)
+        self.assertEqual(status, 303)
+        self.assertEqual(json.loads(self.request_file().read_text(encoding="utf-8"))["co_reference"], "CO-0002")
+
+    def test_an_unsupported_route_is_refused(self):
+        with self.on(), self.renewal():
+            status, _, body = self.post_request(reference="CO-0002")
         self.assertEqual(status, 409)
         self.assertIn("route_not_supported", body)
         self.assertFalse(self.request_file().exists())
@@ -301,10 +321,12 @@ class VmRequestRouteTests(snap.SnapshotDashboardCase):
         self.assertNotIn(PATH, viewer)  # a viewer is not offered a button it cannot use
         with self.on():
             _, _, on = self.request("GET", "/co/CO-0001?env=prod", {dashboard.PROXY_IDENTITY_HEADER: OWNER})
-            _, _, other = self.request("GET", "/co/CO-0002?env=prod", {dashboard.PROXY_IDENTITY_HEADER: OWNER})
+            with self.renewal():
+                _, _, other = self.request("GET", "/co/CO-0002?env=prod", {dashboard.PROXY_IDENTITY_HEADER: OWNER})
         self.assertIn(PATH, on)
         self.assertIn("SSO and MFA", on)
-        self.assertNotIn(PATH, other)  # Surface only: not eligible
+        self.assertNotIn(PATH, other)  # no automated route: the page says so instead of a button
+        self.assertIn("route_not_supported", other)
 
     def test_the_vm_button_reads_like_plain_onboarding(self):
         # Owner report 2026-12-18: "it should be just onboard, the same as on the old VM": no "on my PC" wording on the button,

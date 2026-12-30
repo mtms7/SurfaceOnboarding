@@ -554,9 +554,9 @@ _NOT_EVALUATED = "not_evaluated"
 # A route rule the run applies before any browser opens, shown in the "Salesforce data valid" row (2026-11-02, CO-0757).
 DATA_SOURCE_UNREADABLE = "source_unreadable"
 DATA_PROBLEM_TEXT = {
-    "case3_alternate_domains_not_supported": "The CO lists alternate domains or subdomains; the Case 3 production create does not "
+    "case3_alternate_domains_not_supported": "The CO lists alternate domains or subdomains; the production create does not "
                                              "enter them yet, so the run would stop before opening BackOffice.",
-    "case3_subdomains_not_supported": "The CO lists subdomains; the Case 3 production create does not enter subdomains yet, so the "
+    "case3_subdomains_not_supported": "The CO lists subdomains; the production create does not enter subdomains yet, so the "
                                       "run would stop before opening BackOffice."}
 
 
@@ -995,7 +995,8 @@ def production_co_guide(sheet: dict[str, Any], *, clone: dict[str, Any] | None,
                            "recorded_duplicates": recorded_duplicates,
                            "dates_note": _text(sheet.get("dates_note") or "")}  # wrong comment dates, DealHub used
     if state == "not_applicable":
-        out["headline"] = "Not applicable: this CO is not a CE-only New Product Onboarding."
+        out["headline"] = ("No automated route: this Product and Type cannot be onboarded from the dashboard yet. Onboard it by hand "
+                           "in BackOffice.")
         return out
     if state == "refused" and sheet.get("reason") == "already_onboarded" and onboarded:
         # Neutral, not an error: the create stays blocked (no rows, no after-steps), but the CO is simply done.

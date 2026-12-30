@@ -434,8 +434,10 @@ class CardTests(PageBase):
         self.assertNotIn("<table", card)
 
     def test_not_ce_only_says_not_applicable(self):
+        # 2026-12-30 (CO-0920): Surface-only New has its own values card; every other route still says "Not applicable".
         surface = base.summary_for(route=dashboard.SURFACE_ENGINE)
-        card = self.card(self.review(summary=surface))
+        self.assertNotIn("sheet-card", self.review(summary=surface))
+        card = self.card(self.review(summary=base.summary_for(route="case_6_renew_both")))
         self.assertIn("Not applicable: this CO is not a CE-only New Product Onboarding.", card)
         self.assertNotIn("<table", card)
 

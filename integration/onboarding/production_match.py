@@ -32,7 +32,7 @@ from typing import Any
 from integration.onboarding.production_contract import LICENSE_COUNT, LICENSE_TYPE, NAME_SUFFIX
 from integration.onboarding.leonardo_inventory import (
     PRODUCTION_GATE_MAX_AGE, InventoryError, _name_key, canonical_domain, duplicate_precheck, is_live_paid_tenant,
-    load_latest, retired_clone_tenant)
+    live_tenant_named, load_latest, retired_clone_tenant)
 
 STATUSES = ("clone_unavailable", "not_checked", "onboarded", "uuid_not_in_clone", "not_in_production", "exists_other",
             "duplicate_inactive", "ambiguous", "exists_matches", "exists_differs",
@@ -429,10 +429,11 @@ def production_match(co_source: Mapping[str, Any] | None, plan: Mapping[str, Any
     if not isinstance(co_source, Mapping) or not isinstance(plan, Mapping) or not names or not domains:
         return _result("not_checked", "co_source_unreadable", **base)
     keys = {_name_key(name) for name in names}
+    siblings = co_source.get("ce_only_names") or ()  # Surface-only New: a live CE-only tenant of the same customer blocks too
     candidates = []
     for tenant in tenants:
         hit = duplicate_precheck({"tenants": [tenant]}, names[0], domains)["matches"]
-        if hit or _name_key(tenant.get("account_name")) in keys:
+        if hit or _name_key(tenant.get("account_name")) in keys or live_tenant_named({"tenants": [tenant]}, siblings):
             candidates.append(tenant)
     uuid_set = isinstance(account_uuid, str) and bool(account_uuid.strip())
     if uuid_set:

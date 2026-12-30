@@ -69,8 +69,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from integration.onboarding import (  # noqa: E402
     production_approval, production_case3_contract as case3_contract, production_contract, production_create,
-    production_create_record, production_dry_run, production_probe, run_progress, runner_child_log,
-    tenant_name_decision, verified_tenant)
+    production_create_record, production_dry_run, production_probe, production_surface_contract as surface_contract,
+    run_progress, runner_child_log, tenant_name_decision, verified_tenant)
 from integration.onboarding.run_target import (  # noqa: E402
     ProductionLocked, RunTarget, development_target, production_dry_run_target, production_target)
 from integration.onboarding.state_paths import state_file  # noqa: E402  (docs/40 section 5: one state-folder helper)
@@ -1149,6 +1149,12 @@ class SurfaceFillSource:
     salesforce_id_present: bool = False
     # True for an account name over 40 characters without an owner-confirmed short name (docs/60): the production dry run refuses it.
     tenant_name_unconfirmed: bool = field(default=False, repr=False, compare=False)
+    # The Surface-only production create (owner request 2026-12-30, CO-0920) needs the same facts Case3FillSource carries: the CO's
+    # own IDs (read-only readback comparison), the Account's Technical Advisor (operator) and the tenant region (blank = EU).
+    salesforce_account_uuid: str = field(default="", repr=False, compare=False)
+    salesforce_surface_account_id: str = field(default="", repr=False, compare=False)
+    technical_advisor: str = field(default="", repr=False, compare=False)
+    tenant_region: str = field(default="", compare=False)
 
     @property
     def listed_domains(self) -> int:
@@ -1191,7 +1197,7 @@ def surface_fill_source(reference: str, run_day: date | None = None) -> SurfaceF
         rows = _sf_records(
             "SELECT Name, LastModifiedDate, Account__c, Account_Name__c, Account_Country__c, "
             "Main_Domain__c, Alternate_Domains__c, Onboarding_Product__c, Onboarding_Type__c, Surface_Account_ID__c, "
-            "Onboarding_Approval_Status__c "
+            "Account_UUID__c, Onboarding_Approval_Status__c, Surface_Tenant_Region__c, Account__r.Delivery_Engineer__r.Name "
             "FROM Customer_Onboarding__c WHERE Name = '" + reference + "' LIMIT 2")
         if len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("Name") != reference:
             raise ValueError()
@@ -1200,8 +1206,15 @@ def surface_fill_source(reference: str, run_day: date | None = None) -> SurfaceF
                 or row.get("Onboarding_Type__c") != SURFACE_ROUTE_TYPE):
             raise SurfaceSourceError("surface_route_mismatch")
         source, _subscription_rows = _surface_source_from_row(reference, row, run_day)
+        def text(name: str) -> str:
+            return row[name].strip() if isinstance(row.get(name), str) else ""
+
+        uuid, surface_id = text("Account_UUID__c"), text("Surface_Account_ID__c")
+        # A CO that already holds either ID is never created again (as on Case 3; before 2026-12-30 only the Surface ID counted).
         return dataclasses.replace(
-            source, salesforce_id_present=bool((row.get("Surface_Account_ID__c") or "").strip()))
+            source, salesforce_id_present=bool(uuid or surface_id), salesforce_account_uuid=uuid,
+            salesforce_surface_account_id=surface_id, technical_advisor=_person_name(row),
+            tenant_region=text("Surface_Tenant_Region__c"))
     except SurfaceSourceError:
         raise
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
@@ -1434,6 +1447,15 @@ def case3_values(reference: str, run_day: date | None = None) -> tuple[str, dict
     plan = build_case3_fill(source, run_day or _run_day())
     # Display only (the dry run uses the plain plan): the Technical Advisor and the full account name (the plan's Company name is the
     # owner-confirmed short name once there is one).
+    return source.source_revision, {**plan, "technical_advisor": source.technical_advisor,
+                                    "tenant_full_name": surface_names(source.account_name).tenant_name}
+
+
+def surface_values(reference: str, run_day: date | None = None) -> tuple[str, dict[str, Any]]:
+    """``case3_values`` for one Surface-only CO (owner request 2026-12-30, CO-0920): the plan the production create types, for the
+    read-only "Add Account values" card. Raises the same stable value-free codes."""
+    source = surface_fill_source(reference)
+    plan = build_surface_only_fill(source, run_day or _run_day())
     return source.source_revision, {**plan, "technical_advisor": source.technical_advisor,
                                     "tenant_full_name": surface_names(source.account_name).tenant_name}
 
@@ -8290,7 +8312,9 @@ def _snapshot_production_expectation(reference: str, product: Any,
         raise RuntimeError("production_inputs_unavailable") from None
     except ValueError:
         raise RuntimeError("production_inputs_unavailable") from None
-    return engine, {"tenant_names": tuple(names), "domains": tuple(domains)}, plan
+    siblings = source.get("ce_only_names")  # Surface-only New (r54): absent in an older snapshot
+    extra = {"ce_only_names": tuple(siblings)} if isinstance(siblings, list) and siblings else {}
+    return engine, {"tenant_names": tuple(names), "domains": tuple(domains), **extra}, plan
 
 
 def _snapshot_identity(reference: str, product: Any, onboarding_type: Any, account_uuid: str | None) -> dict[str, Any] | None:
@@ -8377,7 +8401,8 @@ def _production_expectation(reference: str, product: Any = None,
     alternates = () if engine == CE_ENGINE else tuple(source.alternate_domains)
     extra = ((source.ce_email_domain,) if engine == CASE3_ENGINE
              else ce_scanned_domains(source)[1:] if engine == CE_ENGINE else ())  # every CE email domain is matched
-    return engine, {"tenant_names": (source.tenant_name,), "domains": (primary, *alternates, *extra)}, {
+    siblings = {"ce_only_names": ce_only_sibling_names(source)} if engine == SURFACE_ENGINE else {}
+    return engine, {"tenant_names": (source.tenant_name,), "domains": (primary, *alternates, *extra), **siblings}, {
         "primary_domain": primary, "alternate_domains": alternates, "license_type": plan["selects"]["Type"],
         "license_end": plan["license_end"], "license_start": plan["license_start"],
         "spycloud_shown": engine in SPYCLOUD_ROUTES, **({"pending_term": True} if pending_term else {}),
@@ -9803,7 +9828,7 @@ def _pdr_duplicate_problem(page: Any, tenant_name: str, domains: tuple[str, ...]
 
 
 def case3_domain_problem(source: Any) -> str | None:
-    """The Case 3 domain rule of the production create, shared by the run and the dashboard's readiness list.
+    """The Case 3 and Surface-only domain rule of the production create, shared by the run and the dashboard's readiness list.
 
     Owner go 2026-11-02 (CO-0757): alternate domains are typed into the production form (the roots the Dev runner already
     typed and verified on Leonardo Development), read back before Confirm, sent as the ``alternateDomains`` list and
@@ -9822,14 +9847,26 @@ def _pdr_plan(route: str, source: Any, run_day: date) -> dict[str, Any]:
         if problem:
             raise production_dry_run.MappingError(problem)
         return build_case3_fill(source, run_day)
+    if route == SURFACE_ENGINE:  # the live create only (owner request 2026-12-30, CO-0920): the same domain rule and dates
+        problem = case3_domain_problem(source)
+        if problem:
+            raise production_dry_run.MappingError(problem)
+        return build_surface_only_fill(source, run_day)
     return build_ce_only_fill(source, source.subscription_start)
+
+
+def ce_only_sibling_names(source: Any) -> tuple[str, ...]:
+    """The names an existing CE-only tenant of this Surface-only customer would carry. Such a customer needs a decision (add Surface to
+    that tenant, or a second tenant), so a live one stops the create. Case 3 finds it by its CE email domain; Surface-only has none."""
+    account = getattr(source, "account_name", None) or source.tenant_name
+    return tuple(dict.fromkeys((ce_only_names(account).tenant_name, source.tenant_name + production_contract.NAME_SUFFIX)))
 
 
 def _pdr_clone_facts(source: Any, now: datetime, route: str = CE_ENGINE) -> dict[str, Any]:
     """Facts from the production-clone snapshot (Redash, read only): captured time, usable, duplicate, live paid count.
 
     The duplicate check covers every domain the route brings: the CE email domain for CE-only; the main domain, the CE
-    email domain and every alternate domain for Case 3 (2026-11-02)."""
+    email domain and every alternate domain for Case 3 (2026-11-02); the main and every alternate domain for Surface-only."""
     from integration.onboarding import leonardo_inventory as inventory
 
     facts: dict[str, Any] = {"collected_at": None, "clone_matches": False, "duplicate_found": False,
@@ -9839,9 +9876,12 @@ def _pdr_clone_facts(source: Any, now: datetime, route: str = CE_ENGINE) -> dict
         facts["collected_at"] = datetime.strptime(payload["captured_at"], PDR_STAMP).replace(tzinfo=timezone.utc)
     except (inventory.InventoryError, KeyError, ValueError, TypeError, OSError):
         return facts
-    gate = inventory.production_duplicate_gate(clone_root(), source.tenant_name, _co_domains(ROUTES[route], source), now=now,
+    # Surface-only: the alternates are named here, not as ``extra_lookups`` of the route, which would also change Dev runs.
+    domains = _co_domains(ROUTES[route], source) + (tuple(source.alternate_domains) if route == SURFACE_ENGINE else ())
+    gate = inventory.production_duplicate_gate(clone_root(), source.tenant_name, domains, now=now,
                                                max_age=PDR_CLONE_MAX_AGE_FOREVER)
-    facts["duplicate_found"] = gate["result"] == "duplicate_production_clone_match"
+    facts["duplicate_found"] = (gate["result"] == "duplicate_production_clone_match"
+                                or (route == SURFACE_ENGINE and inventory.live_tenant_named(payload, ce_only_sibling_names(source))))
     facts["clone_matches"] = gate["result"] in ("production_clone_no_match", "duplicate_production_clone_match")
     name = " ".join(source.tenant_name.casefold().split())
     from integration.onboarding import production_create_live as _live
@@ -10155,7 +10195,8 @@ def _pdr_form_reads(page: Any, intended: Any, date_kept: Any) -> dict[str, Any]:
     reads = {
         "texts": {label: _pdr_input_value(page, label) for label, _v in intended.texts},
         "blanks": {label: _pdr_input_value(page, label) for label in intended.blanks},
-        "selects": {name: _pdr_read_selected(page, name) for name, _o, _e in intended.selects},
+        "selects": {name: _pdr_read_selected(page, name)
+                    for name in (*(name for name, _o, _e in intended.selects), *getattr(intended, "unset_selects", ()))},
         "toggles": {key: _pdr_read_checked(page, key) for key, _t in intended.toggles},
         "dates": {key: bool(date_kept(page, key, value)) for key, value in intended.dates},
         "operator_empty": _verify_operator_account_empty(page) is None,
@@ -10812,17 +10853,17 @@ def readback_variants(reader: ProductionPageReader, primary: Any, tenant_name: s
     return summaries
 
 
-READBACK_ROUTES = (CE_ENGINE, CASE3_ENGINE)
+READBACK_ROUTES = (CE_ENGINE, CASE3_ENGINE, SURFACE_ENGINE)
 
 
 def run_production_readback(reference: str, *, environ: Any | None = None, now: datetime | None = None,
                             wait_seconds: float = MAX_WAIT_SECONDS, report_base: Path | None = None,
                             load_source: Any = None, open_page: Any = None, route: str = CE_ENGINE,
                             tenant_name: str | None = None, records_parent: Path | None = None) -> str:
-    """One attended READ-ONLY production readback of one CE-only or Case 3 tenant. Returns the printed line.
+    """One attended READ-ONLY production readback of one CE-only, Case 3 or Surface-only tenant. Returns the printed line.
 
-    ``route`` picks the intended values and the row contract (CE-only, or Case 3 since 2026-10-21); ``tenant_name`` overrides the
-    searched name (Case 3 only: the short name, docs/60).
+    ``route`` picks the intended values and the row contract (CE-only, Case 3 since 2026-10-21, Surface-only since 2026-12-30);
+    ``tenant_name`` overrides the searched name (not CE-only: the short name, docs/60).
 
     Order: probe-class gate and exact origin; the fixed Salesforce read of the Dev runner (intended values and the CO's
     Account_UUID__c) BEFORE any browser; then in the signed-in page (sign-in wait: 3 consecutive authenticated polls,
@@ -10833,9 +10874,10 @@ def run_production_readback(reference: str, *, environ: Any | None = None, now: 
     now = now or datetime.now(timezone.utc)
     if not isinstance(reference, str) or not REFERENCE.fullmatch(reference):
         return json.dumps(_readback_refused("invalid_co_reference"), separators=(",", ":"))
-    if route not in READBACK_ROUTES or (tenant_name is not None and route != CASE3_ENGINE):
+    if route not in READBACK_ROUTES or (tenant_name is not None and route == CE_ENGINE):
         return json.dumps(_readback_refused("route_not_supported"), separators=(",", ":"))
     case3 = route == CASE3_ENGINE
+    with_surface = route in (CASE3_ENGINE, SURFACE_ENGINE)
     try:
         probe_reference = production_probe.probe_gate(environ)
         target = production_probe.probe_target()
@@ -10849,20 +10891,22 @@ def run_production_readback(reference: str, *, environ: Any | None = None, now: 
     verified_identity: dict[str, str] | None = None
     try:
         try:
-            source = (load_source or (CASE3_ROUTE if case3 else CE_ROUTE).load_source)(reference)
+            source = (load_source or ROUTES[route].load_source)(reference)
         except RouteMismatch:
             raise _ReadbackStop("route_not_ce_only_new") from None
         except SurfaceSourceError as error:
-            raise _ReadbackStop("route_not_case3_new" if str(error) == "case3_route_mismatch"
-                                else "salesforce_read_failed") from None
+            raise _ReadbackStop({"case3_route_mismatch": "route_not_case3_new",
+                                 "surface_route_mismatch": "route_not_surface_new"}.get(str(error), "salesforce_read_failed")) from None
         except Exception:
             raise _ReadbackStop("salesforce_read_failed") from None
         try:
-            if case3:
-                intended = case3_production_intended(source)
+            if with_surface:
+                intended = (case3_production_intended(source) if case3
+                            else surface_live_intended(source, build_surface_only_fill(source)))
                 if tenant_name is not None:
                     intended["tenant_name"] = " ".join(str(tenant_name).split())
-                expected_row = case3_contract.expected_case3_readback_row(intended)
+                expected_row = (case3_contract.expected_case3_readback_row(intended) if case3
+                                else surface_contract.expected_surface_readback_row(intended))
             else:
                 intended = ce_production_intended(source)
                 expected_row = production_contract.expected_readback_row(intended)
@@ -10886,13 +10930,16 @@ def run_production_readback(reference: str, *, environ: Any | None = None, now: 
                                            getattr(source, "salesforce_account_uuid", "") or "")
                 # Diagnostic (docs/53 note 2026-10-18): which read variant returns the compared paths; names only, verdict untouched.
                 variants = readback_variants(reader, reply, intended["tenant_name"], intended["primary_domain"])
-                if case3 and outcome["result"] == READBACK_RESULT_COMPLETE and outcome["tenant_found"]:
+                if with_surface and outcome["result"] == READBACK_RESULT_COMPLETE and outcome["tenant_found"]:
                     found_identity = readback_identity(reply, intended["tenant_name"], intended["primary_domain"])
                     id_match = production_contract.salesforce_account_id_matches(
                         getattr(source, "salesforce_surface_account_id", ""), (found_identity or {}).get("account_id"))
-                    outcome = {**outcome, "salesforce_account_id_matches": id_match}  # Case 3 only: a flag, never the id
-                    if (not outcome["mismatches"] and outcome["uuid_ok"] and outcome["salesforce_uuid_matches"] is True
-                            and id_match is not False and not _readback_blocked_writes(guard)):
+                    outcome = {**outcome, "salesforce_account_id_matches": id_match}  # not CE-only: a flag, never the id
+                    # A Surface-only CO never carries the Account UUID (owner 2026-10-01: only the Surface Account ID is written), so
+                    # there the ID is the proof; Case 3 keeps the UUID rule. A different value of either is never accepted.
+                    proven = (outcome["salesforce_uuid_matches"] is True and id_match is not False if case3
+                              else id_match is True and outcome["salesforce_uuid_matches"] is not False)
+                    if not outcome["mismatches"] and outcome["uuid_ok"] and proven and not _readback_blocked_writes(guard):
                         verified_identity = found_identity
                 if _readback_blocked_writes(guard):
                     outcome = _readback_refused("write_request_blocked", tenant_found=outcome["tenant_found"],
@@ -10907,9 +10954,9 @@ def run_production_readback(reference: str, *, environ: Any | None = None, now: 
     except _ReadbackStop as stop:
         outcome = _readback_refused(stop.reason)
     if verified_identity is not None:
-        try:  # a verified Case 3 tenant leaves ONE local record (names and ids); a failure here never changes the outcome
+        try:  # a verified tenant leaves ONE local record (names and ids; not CE-only); a failure here never changes the outcome
             production_create_record.record(records_parent or _pdr_records_parent(), {
-                "co_reference": reference, "outcome": production_create.OUTCOME_VERIFIED, "route": CASE3_ENGINE,
+                "co_reference": reference, "outcome": production_create.OUTCOME_VERIFIED, "route": route,
                 "tenant_name": intended["tenant_name"], "domains": [intended["primary_domain"]],
                 "approval_ref": probe_reference, **verified_identity}, now)
         except Exception:
@@ -11079,11 +11126,11 @@ def main() -> int:
             parser.error("--co and --revision are required with --production-create")
         if (args.dry_run or args.confirm_write or args.production_probe or args.production_dry_run
                 or args.production_readback or args.diagnose_confirm or args.readback_only
-                or args.route not in (CE_ENGINE, CASE3_ENGINE)):
-            parser.error("--production-create is a separate run (route case_2_new_ce_only or case_3_combined_baseline; "
-                         "no other run flag)")
-        if args.route == CASE3_ENGINE:
-            print(run_production_create(args.co, args.revision, owner_go=args.owner_go, route=CASE3_ENGINE))
+                or args.route not in PRODUCTION_CREATE_ROUTES):
+            parser.error("--production-create is a separate run (route case_2_new_ce_only, case_3_combined_baseline or "
+                         "case_1_new_surface_only; no other run flag)")
+        if args.route != CE_ENGINE:
+            print(run_production_create(args.co, args.revision, owner_go=args.owner_go, route=args.route))
         else:
             print(run_production_create(args.co, args.revision, owner_go=args.owner_go))
         return 0
@@ -11342,6 +11389,14 @@ def _pcr_selected_country_code(page: Any) -> str | None:
 
 # The live reads run with the form closed right before it opens; the consume and the click must follow within this bound.
 PCR_PRE_FORM_MAX_AGE = timedelta(seconds=180)
+# Owner request 2026-12-30 (CO-0920, 50 domains). One live search is one page reload, about 6 s, so more than about 20 domains can never
+# be searched AND typed inside the 180 s above: such a CO would always stop at ``duplicate_check_stale``. Above
+# ``PCR_SINGLE_PASS_DOMAINS`` the run searches the other domains first (``PCR_WIDE_MAX_AGE``), then the session, the control tenant, the
+# tenant name and the primary domain (Case 3: also the CE email domain) again right before the form opens, inside the unchanged 180 s.
+# At or below it nothing changes. ``PCR_MAX_LIVE_DOMAINS`` refuses before any browser what would go stale anyway.
+PCR_SINGLE_PASS_DOMAINS = 12
+PCR_WIDE_MAX_AGE = timedelta(minutes=20)
+PCR_MAX_LIVE_DOMAINS = 150
 
 
 def _pcr_search(page: Any, value: str, form_open: bool = False) -> Any:
@@ -11379,7 +11434,7 @@ def _pcr_live_duplicate_problem(page: Any, tenant_name: str, primary_domain: str
 
 
 def _pcr_live_duplicate_problems(page: Any, tenant_name: str, domains: tuple[str, ...], control: Any = None,
-                                 extras: dict[str, Any] | None = None) -> str | None:
+                                 extras: dict[str, Any] | None = None, sibling_names: tuple[str, ...] = ()) -> str | None:
     """``_pcr_live_duplicate_problem`` over the name and EVERY domain; the first reason (in domain order).
 
     Owner request 2026-12-14 (CO-0895, 8 domains: two passes took 7.5 min and the pre-form reads went stale): the session
@@ -11406,6 +11461,8 @@ def _pcr_live_duplicate_problems(page: Any, tenant_name: str, domains: tuple[str
     if problem is not None:
         return problem  # an unproven search is never a clearance: no target search is worth making
     name_reply = _pcr_search(page, tenant_name)
+    if live.live_row_named(name_reply, sibling_names):  # Surface-only: a CE-only tenant of the same customer
+        return "duplicate_in_production"
     reader = _pdr_reader(page)
     for domain in domains:
         problem = live.checked_duplicate_problem(control, control_replies, name_reply, _pcr_search(page, domain),
@@ -11434,20 +11491,39 @@ def case3_live_intended(source: Case3FillSource, plan: dict[str, Any], run_day: 
     Raises ValueError with a fixed code (never a value).
     """
     texts = {" ".join(str(key).split()): value for key, value in plan["texts"].items()}
+    built = _surface_tenant_intended(source, plan, texts, case3_contract.case3_intended,
+                                     ce_email_domains=texts["Leaked Credentials scanned domains (Comma Separated Values)"])
+    if built["leaked_domain"] != source.ce_email_domain:
+        raise ValueError("case3_tier_values_mismatch")  # the typed form and the contract values must agree
+    return built
+
+
+def surface_live_intended(source: SurfaceFillSource, plan: dict[str, Any], run_day: date | None = None) -> dict[str, Any]:
+    """The Surface-only ``intended`` values of the live create (owner request 2026-12-30, CO-0920): the Case 3 rules without the
+    Credential Exposure domain. A plan that turns Leaked Credentials on, or carries its domains or interval, is refused."""
+    texts = {" ".join(str(key).split()): value for key, value in plan["texts"].items()}
+    if (plan["checkboxes"].get("leakedCredentialsAllowed") is not False
+            or "Leaked Credentials scanned domains (Comma Separated Values)" in texts
+            or "Leaked Credentials scanning interval" in plan["selects"]):
+        raise ValueError("case3_tier_values_mismatch")
+    return _surface_tenant_intended(source, plan, texts, surface_contract.surface_intended)
+
+
+def _surface_tenant_intended(source: Any, plan: dict[str, Any], texts: dict[str, Any], build: Any, **extra: Any) -> dict[str, Any]:
+    """The values Case 3 and Surface-only share, read from the fill plan and checked against the source (fixed codes only)."""
     tier = {"Monthly": "Go", "Weekly": "Prime"}.get(plan["selects"].get("Scanning interval"))
     end = plan["license_end"]
-    built = case3_contract.case3_intended(
+    built = build(
         tenant_name=texts["Company name"], main_domain=texts["Company primary domain"],
-        ce_email_domains=texts["Leaked Credentials scanned domains (Comma Separated Values)"],
         user_email_domain=texts["User email domains (Comma Separated Values)"],
         license_end=end.isoformat() if isinstance(end, date) else end, tier=tier,
         first_name=texts.get("First name"), last_name=texts.get("Last name"),
-        organization_email=texts.get("Organization Email"), alternate_domains=_plan_alternates(texts))
+        organization_email=texts.get("Organization Email"), alternate_domains=_plan_alternates(texts), **extra)
     if built["alternate_domains"] != tuple(source.alternate_domains):
         raise ValueError("case3_tier_values_mismatch")  # the typed alternate domains are exactly the CO's own (2026-11-02)
     if texts.get("Number of subdomains") != str(built["subdomains_number"]) or texts["Company name"] != source.tenant_name:
         raise ValueError("case3_tier_values_mismatch")  # also: the typed name is the one the approval is bound to
-    if built["leaked_domain"] != source.ce_email_domain or texts.get("User email domains (Comma Separated Values)") != built["email_domain"]:
+    if texts.get("User email domains (Comma Separated Values)") != built["email_domain"]:
         raise ValueError("case3_tier_values_mismatch")  # the typed form and the contract values must agree
     return built
 
@@ -12325,7 +12401,7 @@ def run_production_primary_user(reference: str, *, environ: Any | None = None, n
         history = create_ui.load_co_records(parent, reference)
     except Exception:
         return finish("records_unreadable")
-    verified = [r for r in history if r.get("outcome") == "readback_verified" and r.get("route") == CASE3_ENGINE]
+    verified = [r for r in history if r.get("outcome") == "readback_verified" and r.get("route") in (CASE3_ENGINE, SURFACE_ENGINE)]
     account_id = verified[-1].get("account_id") if verified else None
     tenant = verified[-1].get("tenant_name") if verified else None
     if (create_ui.co_status(history)["code"] != create_ui.CREATED_VERIFIED or not isinstance(account_id, str)
@@ -12630,6 +12706,10 @@ def run_production_scan_check(reference: str, *, environ: Any | None = None, now
     return _scan_check_line(reply["state"])
 
 
+# The routes with a guarded live production create. The dashboard offers its button for exactly these (and the Surface renewal edit).
+PRODUCTION_CREATE_ROUTES = (CE_ENGINE, CASE3_ENGINE, SURFACE_ENGINE)
+
+
 def run_production_create(reference: str, acknowledged_revision: str, *, owner_go: bool = False,
                           environ: Any | None = None, now: datetime | None = None, records_parent: Path | None = None,
                           approval_path: Path | None = None, wait_seconds: float = MAX_WAIT_SECONDS,
@@ -12637,8 +12717,13 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
                           fill_date: Any = None, date_kept: Any = None, clock: Any = None,
                           run_day: date | None = None, ticket_parent: Path | None = None, org_probe: Any = None,
                           route: str = CE_ENGINE) -> str:
-    """One guarded LIVE production create for one CO (CE-only; Case 3 with ``route=CASE3_ENGINE``, path B, owner go 2026-10-22).
-    Returns the printed line (result word, record name only).
+    """One guarded LIVE production create for one CO (CE-only; Case 3 with ``route=CASE3_ENGINE``, path B, owner go 2026-10-22;
+    Surface-only with ``route=SURFACE_ENGINE``, owner request 2026-12-30, CO-0920). Returns the printed line (result word, record
+    name only).
+
+    Surface-only is the Case 3 run with Leaked Credentials OFF: the Surface source and fill plan, ``production_surface_contract`` for
+    the create body and the readback, no email domain anywhere; approval bound to the tenant name, duplicate check over the name, the
+    main and every alternate domain, the same post-create Edit Account and Scan now.
 
     Case 3 differs from CE-only only where the contract does: the Case 3 source and fill plan, the intended values built by
     ``production_case3_contract.case3_intended`` (tier rule), the approval bound to the exact tenant name, a duplicate check over the
@@ -12663,9 +12748,13 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
     if (not isinstance(reference, str) or not REFERENCE.fullmatch(reference)
             or not production_dry_run.revision_ok(acknowledged_revision)):
         return _pcr_line("production_create_arguments_invalid")
-    if route not in (CE_ENGINE, CASE3_ENGINE):
+    if route not in PRODUCTION_CREATE_ROUTES:
         return _pcr_line("production_create_arguments_invalid")
-    case3 = route == CASE3_ENGINE
+    case3, surface_new = route == CASE3_ENGINE, route == SURFACE_ENGINE
+    with_surface = case3 or surface_new
+    row_contract, body_contract = (
+        (surface_contract.expected_surface_readback_row, surface_contract.expected_surface_create_payload) if surface_new
+        else (case3_contract.expected_case3_readback_row, case3_contract.expected_case3_create_payload))  # with Surface only
     if environ.get("SURFACE_SF_TARGET_ORG") not in (None, "", PINNED_SF_ALIAS):  # the env override is ignored: refuse instead
         return _pcr_line("salesforce_alias_not_pinned")
     parent = records_parent or _pdr_records_parent()
@@ -12737,7 +12826,7 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
     # Owner decision 2026-12-14 (CO-0895): the flag on a Case 3 approval opens the timing gate only; the Case 3 source read is
     # unchanged (Active terms required, no Pending stand-in) and the licence starts on the run day as every Case 3 create does.
     early_activation = approval_record.get("early_activation") is True
-    read_source = load_source or ((lambda ref: ce_fill_source(ref, early_activation=True)) if early_activation and not case3
+    read_source = load_source or ((lambda ref: ce_fill_source(ref, early_activation=True)) if early_activation and not with_surface
                                   else ROUTES[route].load_source)
 
     # 2. Intended values: the fixed Salesforce reads of the Dev runner; start date = the day of creation.
@@ -12751,13 +12840,13 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
         region_problem = _region_rule.region_problem(getattr(source, "tenant_region", ""))
         if region_problem:
             raise production_dry_run.MappingError(region_problem)
-        if case3 and getattr(source, "tenant_name_unconfirmed", False):
+        if with_surface and getattr(source, "tenant_name_unconfirmed", False):
             raise production_dry_run.MappingError("tenant_name_not_confirmed")  # docs/60: the owner confirms a long name first
-        plan = _pdr_plan(route, source, day) if case3 else build_ce_only_fill(source, day)
+        plan = _pdr_plan(route, source, day) if with_surface else build_ce_only_fill(source, day)
         intended = production_dry_run.map_plan(plan, SELECT_NAMES, EARLY_SELECTS)
-        if case3:
-            contract_intended = case3_live_intended(source, plan, day)
-            case3_contract.expected_case3_readback_row(contract_intended)  # validates the intended values
+        if with_surface:
+            contract_intended = (surface_live_intended if surface_new else case3_live_intended)(source, plan, day)
+            row_contract(contract_intended)  # validates the intended values
         else:
             contract_intended = ce_production_intended(source, day)
             production_contract.expected_readback_row(contract_intended)  # validates the intended values; the STRICT row (exact
@@ -12771,21 +12860,28 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
         return refused(_pdr_reason(str(error)))
     except Exception:
         return refused("salesforce_fill_source_unavailable")
-    live_email_domain = source.ce_email_domain if case3 else source.email_domain
-    # The domains the live duplicate check searches besides the name: the CE email domain for CE-only; the main domain, the
-    # single CE email domain and every typed alternate domain for Case 3 (deduplicated).
-    live_domains = (tuple(dict.fromkeys((contract_intended["primary_domain"], live_email_domain,
-                                         *contract_intended["alternate_domains"]))) if case3
-                    else ce_scanned_domains(source))  # CE-only: every email domain (owner 2026-11-03)
+    # The Salesforce email domains the gate judges: none for Surface-only (that tenant has no Credential Exposure).
+    email_domains = () if surface_new else (source.ce_email_domain,) if case3 else ce_scanned_domains(source)
+    # The domains the live duplicate check searches besides the name: the CE email domains for CE-only (owner 2026-11-03); the
+    # main domain, the single CE email domain (Case 3) and every typed alternate domain with Surface (deduplicated).
+    live_domains = (tuple(dict.fromkeys((contract_intended["primary_domain"], *email_domains,
+                                         *contract_intended["alternate_domains"]))) if with_surface else email_domains)
+    siblings = ce_only_sibling_names(source) if surface_new else ()
+    if len(live_domains) > PCR_MAX_LIVE_DOMAINS:
+        return refused("duplicate_check_too_many_domains")
+    # What is searched again right before the form when the other domains were searched first (see PCR_SINGLE_PASS_DOMAINS).
+    near_domains = (tuple(dict.fromkeys((contract_intended["primary_domain"], *email_domains))) if with_surface
+                    else live_domains[:1])
     try:
-        facts = (clone_facts or ((lambda src, moment: _pdr_clone_facts(src, moment, route)) if case3 else _pdr_clone_facts))(source, now)
+        facts = (clone_facts or ((lambda src, moment: _pdr_clone_facts(src, moment, route)) if with_surface
+                                 else _pdr_clone_facts))(source, now)
     except Exception:
         facts = {}
     facts = facts if isinstance(facts, dict) else {}
     inputs = production_create.CreateInputs(
         co_reference=reference, route=route, approval_ref=reference_value, approval_path=approval_file,
         source_revision=acknowledged_revision, source_revision_now=source.source_revision, now=now, environ=environ,
-        sf_email_domains=(live_email_domain,) if case3 else ce_scanned_domains(source), sf_source_consistent=True,
+        sf_email_domains=email_domains, sf_source_consistent=True,
         prior_account_uuid="present" if source.salesforce_id_present else None,
         clone_collected_at=facts.get("collected_at"), clone_matches=facts.get("clone_matches") is True,
         duplicate_found=facts.get("duplicate_found") is not False,
@@ -12793,8 +12889,9 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
         timing_allowed=onboarding_allowed_now(source.subscription_start, now.date(), environment="prod"),
         csm_request_recorded=early_activation, sessions_ready=True, schema_ok=True,
         expected_tenant_name=source.tenant_name,
-        expected_domains=(contract_intended["primary_domain"],) if case3 else (source.email_domain,),
-        plan_summary=("Surface and Credential Exposure (Case 3) create" if case3 else "Credential Exposure CE-only create"))
+        expected_domains=(contract_intended["primary_domain"],) if with_surface else (source.email_domain,),
+        plan_summary=("Surface-only create" if surface_new else "Surface and Credential Exposure (Case 3) create" if case3
+                      else "Credential Exposure CE-only create"))
     prior = _pcr_prior_records(parent, reference)
     # No dry-run requirement (owner decision 2026-10-23): the approval and the readback after the create are the gates.
     cleared = bool(prior) and create_ui.review_cleared(prior)  # only an owner-reviewed NOT_CLICKED attempt
@@ -12815,10 +12912,10 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
         return production_create.run(candidate, False, fill, click, read, write_record, owner_go=owner_go is True,
                                      prior_records=prior, prior_review_cleared_by_owner=cleared, clock=clock or stamp,
                                      live_duplicate_check=duplicate_check, live_source_check=source_check,
-                                     live_form_recheck=recheck, case3_create=case3)
+                                     live_form_recheck=recheck, case3_create=case3, surface_create=surface_new)
 
     # 3. The ordered gate BEFORE any browser: a refusal here opens nothing.
-    if production_create.evaluate_gate(inputs, production_target, case3_create=case3) is not None:
+    if production_create.evaluate_gate(inputs, production_target, case3_create=case3, surface_create=surface_new) is not None:
         return _pcr_finish_line(run_live(inputs, no_fill, live_unreached_click, live_unreached_readback, no_duplicate_check))
 
     # 4. The browser. ``clicks`` counts the Confirm click; ``guard`` allows exactly one armed create POST.
@@ -12855,7 +12952,17 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
                 # Owner decision 2026-10-18: the live BackOffice reads (session, control, name, domain, demo list) run HERE,
                 # with the form closed, immediately before it opens; none runs while it is open.
                 started = (clock or stamp)()  # stamped BEFORE the reads: the age covers the oldest of them
-                problem = _pcr_live_duplicate_problems(page, source.tenant_name, live_domains, control, extras)
+                problem, last_domains = None, live_domains
+                if len(live_domains) > PCR_SINGLE_PASS_DOMAINS:  # many domains: the others first, then the last check again
+                    pre_form["wide_at"] = started
+                    print("Checking " + str(len(live_domains)) + " domains for duplicates in BackOffice, about "
+                          + str(max(1, round(len(live_domains) * 6 / 60))) + " min. Leave the window open.", flush=True)
+                    problem = _pcr_live_duplicate_problems(
+                        page, source.tenant_name, tuple(d for d in live_domains if d not in near_domains), control, extras, siblings)
+                    last_domains = near_domains
+                    started = (clock or stamp)()
+                if problem is None:
+                    problem = _pcr_live_duplicate_problems(page, source.tenant_name, last_domains, control, extras, siblings)
                 pre_form.update(at=started, problem=problem)
                 _pcr_note(reference, "pcr_dup_preform", problem or searches, stamp)
                 if problem is not None:
@@ -12869,13 +12976,13 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
                 strict_state["code"] = code
                 try:
                     strict_state["expected"] = (
-                        case3_contract.expected_case3_readback_row({**contract_intended, "country_code": code}) if case3
+                        row_contract({**contract_intended, "country_code": code}) if with_surface
                         else production_contract.expected_readback_row({**contract_intended, "country_code": code}, strict=True))
                 except ValueError:
                     raise production_create.FormRefusal("country_code_unavailable", fields) from None
                 try:  # docs/49 s.1: what the one create POST body must contain (the guard compares it after the click)
                     guard.expected_payload = (
-                        case3_contract.expected_case3_create_payload({**contract_intended, "country_code": code}) if case3
+                        body_contract({**contract_intended, "country_code": code}) if with_surface
                         else production_contract.expected_create_payload({**contract_intended, "country_code": code}))
                 except ValueError:
                     guard.expected_payload = None  # payload_expectation_unavailable: never verifies, nothing pre-send aborted
@@ -12883,10 +12990,12 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
 
             def pre_form_fresh() -> bool:
                 try:
-                    age = (clock or stamp)() - pre_form["at"]
+                    moment = (clock or stamp)()
+                    age = moment - pre_form["at"]
+                    wide_age = moment - pre_form["wide_at"] if "wide_at" in pre_form else timedelta(0)
                 except Exception:
                     return False
-                return timedelta(0) <= age <= PCR_PRE_FORM_MAX_AGE
+                return timedelta(0) <= age <= PCR_PRE_FORM_MAX_AGE and timedelta(0) <= wide_age <= PCR_WIDE_MAX_AGE
 
             def duplicate_check(_inputs: Any) -> str | None:  # the form is OPEN: no read here, only the pre-form result
                 if "at" not in pre_form:
@@ -12935,14 +13044,14 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
                 return found
 
             result = run_live(final, fill, click, read, duplicate_check, form_recheck)
-            if not case3 and result.outcome == production_create.OUTCOME_VERIFIED:
+            if not with_surface and result.outcome == production_create.OUTCOME_VERIFIED:
                 # Owner decision 2026-11-13 (CO-0845): the CE-only tenant also gets the Technical Advisor's operator, with
                 # Maximum scan Duration 24 h, by the same one Edit Account (a missing or unmatched operator never blocks).
                 from integration.onboarding import production_case3_edit as _edit
                 _pcr_case3_edit_step(page, guard, parent, reference, contract_intended, strict_state, None, stamp,
                                      scan_hours=_edit.CE_ONLY_SCAN_HOURS,
                                      technical_advisor=_pcr_technical_advisor(reference))
-            if case3 and result.outcome == production_create.OUTCOME_VERIFIED:
+            if with_surface and result.outcome == production_create.OUTCOME_VERIFIED:
                 edit_result = _pcr_case3_edit_step(page, guard, parent, reference, contract_intended, strict_state, source,
                                                    stamp)
                 _pcr_case3_scan_now_step(page, guard, parent, reference, contract_intended, strict_state, edit_result, stamp)

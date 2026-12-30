@@ -44,6 +44,7 @@ from integration.onboarding import leonardo_inventory as inventory
 from integration.onboarding import state_paths
 from integration.onboarding import production_approval
 from integration.onboarding import production_views
+from integration.onboarding import release_identity
 from integration.onboarding import production_create_ui as create_ui
 from integration.onboarding import remote_start
 from integration.onboarding import case3_followup
@@ -5325,7 +5326,7 @@ PENTERA_CSS = (
     ".side a{color:#e5e9f0;text-decoration:none;padding:10px 10px;border-radius:6px;"
     "font:600 15px/1.2 'Barlow Condensed','Oswald','Arial Narrow','Segoe UI',sans-serif;font-stretch:condensed}"
     ".side a:hover,.side a.active{background:var(--nav-active);color:#fff}"
-    ".side-foot{margin-top:auto;color:#8b94a5;font-size:11px;padding:0 8px}"
+    ".side-foot{margin-top:auto;color:#8b94a5;font-size:11px;padding:0 8px}.side-rel{color:#8b94a5;font-size:11px;padding:8px 8px 0}"
     "main{flex:1;min-width:0;max-width:1040px;padding:28px 36px 48px}"
     "a{color:var(--primary-dark);text-decoration:none;font-weight:600}a:hover{text-decoration:underline}"
     "a:focus-visible,button:focus-visible,summary:focus-visible,input:focus-visible{outline:2px solid var(--primary);"
@@ -5385,7 +5386,7 @@ PENTERA_CSS = (
     ".toast{position:fixed;z-index:2;right:24px;top:20px;display:grid;gap:2px;max-width:430px;padding:13px 16px;"
     "border-radius:8px;background:#fff;box-shadow:0 6px 20px #0002}"
     "@media(max-width:760px){.shell{display:block}.side{flex-direction:row;flex-wrap:wrap;align-items:center;padding:12px}"
-    ".brand-sub,.side-foot{display:none}main{padding:18px 16px}.login-preflight,.manual-action{grid-template-columns:1fr}"
+    ".brand-sub,.side-foot,.side-rel{display:none}main{padding:18px 16px}.login-preflight,.manual-action{grid-template-columns:1fr}"
     "dl{display:block}dt{border-bottom:0;padding-bottom:0}}"
     # Queue page (tiles that are both counts and filters, aligned table rows).
     ".head-meta{margin-left:auto;display:flex;align-items:center;gap:10px;color:var(--heading);font-size:12.5px}"
@@ -5803,6 +5804,21 @@ def _nav_icon(key: str) -> str:
             "stroke-linecap='round' stroke-linejoin='round' aria-hidden='true'>" + path + "</svg>")
 
 
+_release_check: dict[str, Any] = {}  # the last look at the code files on disk (at most one a minute)
+
+
+def _release_html() -> str:
+    """The release this dashboard runs, at the bottom of the menu: the same line on the PC and on the VM means the same code (owner
+    rule 2026-12-30, docs/73). On the PC it also says when the files on disk are newer than the running dashboard."""
+    text = "<div class='side-rel'>" + escape(release_identity.label())
+    if not vm_mode():  # a VM release is a new folder, so its files never change under the running dashboard
+        if monotonic() - _release_check.get("at", float("-inf")) > 60:
+            _release_check.update(at=monotonic(), needed=release_identity.restart_needed())
+        if _release_check.get("needed"):
+            text += "<br><strong>Restart needed: newer code is on this PC.</strong>"
+    return text + "</div>"
+
+
 def _app_shell(title: str, main_html: str, refresh: str = "", active: str = "", wide: bool = False,
                env: str = "") -> str:
     """Wrap a page in the Pentera-styled shell (navy sidebar + light canvas, environment bar and pill)."""
@@ -5834,7 +5850,8 @@ def _app_shell(title: str, main_html: str, refresh: str = "", active: str = "", 
         "<span class='brand'><b>PENTERA</b><i></i></span><span class='brand-sub'>Surface Onboarding</span></a>"
         + SEARCH_FORM + groups + "<div class='side-spacer'></div>" + ("" if vm_mode() else _session_chip())
         + (_operator_block(active) or "<div class='side-foot'>" + ("Read-only copy · published from the desktop" if vm_mode()
-                                                                   else "Attended · localhost only") + "</div>") + "</aside>"
+                                                                   else "Attended · localhost only") + "</div>") + _release_html()
+        + "</aside>"
         "<main" + (" class='wide'" if wide else "") + "><div class='envrow'><span class='envpill " + env + "'>"
         + escape(ENV_PILLS[env]) + "</span></div>" + (snapshot_banner() + vm_strip_actions(main_html) if vm_mode() else main_html)
         + "</main></div></body></html>"
@@ -7634,6 +7651,9 @@ def prefetch_onboard_page(reference: str, row: dict[str, Any] | None = None) -> 
         prefetch_display_read(evaluate_surface_fill_preflight, reference, route)
     if route == CASE3_ENGINE:
         prefetch_display_read(case3_values_display, reference)
+    if route == SURFACE_ENGINE and not state_paths.vm_mode():  # the same two reads of a Surface-only page (2026-12-30, CO-0920)
+        prefetch_display_read(surface_source_display, reference)
+        prefetch_display_read(surface_values_display, reference)
     if route == CE_ENGINE or route in SURFACE_ROUTES:
         prefetch_display_read(production_review_inputs_display, reference, product or None, kind or None)
     prefetch_display_read(production_match_display, reference, product or "", kind or "", _match_stamp())
@@ -8005,13 +8025,19 @@ def _guide_matches(match: dict[str, Any]) -> str:
     return html + "</section>"
 
 
-def _case3_guide(guide: dict[str, Any], reference: str, *, case3: bool = True) -> dict[str, Any]:
-    """The production CO page guide of a Case 3 CO: the CE-only guide says "Not applicable" in red, which is wrong for Case 3, whose
-    values and steps are on the review page (owner decision 2026-10-21). Any other CO keeps its guide unchanged."""
+_GUIDE_ROUTE_WORDS = {CASE3_ENGINE: "Case 3 (Surface + Credential Exposure)", SURFACE_ENGINE: "Surface-only New"}
+
+
+def _case3_guide(guide: dict[str, Any], reference: str, *, case3: bool = True, route: str = CASE3_ENGINE) -> dict[str, Any]:
+    """The production CO page guide of a Case 3 or Surface-only CO: the CE-only guide says "Not applicable" in red, which is wrong
+    for them, whose values and steps are on the review page (owner decision 2026-10-21; Surface-only 2026-12-30, CO-0920). Any
+    other CO keeps its guide unchanged."""
     if not case3:
         return guide
-    return {**guide, "verdict": "info", "checks": [], "rows": [], "after": [], "recorded_duplicates": None,
-            "headline": "Case 3 (Surface + Credential Exposure): the values to enter and the steps are on the review page.",
+    # A recorded production duplicate stays on the page of a Surface-only CO (as before 2026-12-30); the Case 3 page never showed it.
+    recorded = guide.get("recorded_duplicates") if route == SURFACE_ENGINE else None
+    return {**guide, "verdict": "info", "checks": [], "rows": [], "after": [], "recorded_duplicates": recorded,
+            "headline": _GUIDE_ROUTE_WORDS[route] + ": the values to enter and the steps are on the review page.",
             "review_href": "/onboard/" + reference}
 
 
@@ -8097,7 +8123,11 @@ def page_detail_production(reference: str, row: dict[str, str | None], match: di
     sheet = _sheet_result(row, match=match, ce_route=ce_route, start_iso=_prod_view_start(reference), country=country, clone=clone)
     guide = production_views.production_co_guide(sheet, clone=clone, recorded_duplicates=_recorded_duplicates(reference))
     guide["closing"] = _prod_view_closing(_production_page_state(reference, row))
-    guide = _case3_guide(guide, reference, case3=route_for(row) == CASE3_ENGINE)
+    guide = _case3_guide(guide, reference, case3=route_for(row) in SURFACE_ROUTES, route=route_for(row) or "")
+    if create_ui._row_route(row) == production_approval.SURFACE_RENEWAL_ROUTE and guide["state"] == "not_applicable":  # noqa: SLF001
+        # Review 2026-12-30: the red "No automated route ... by hand" banner stood beside the renewal's own button.
+        guide = {**guide, "verdict": "info", "headline": "Surface renewal: the run extends the licence of the existing tenant. Nothing "
+                                                         "is created."}
     try:
         own = create_ui.own_onboarding(production_records_parent(), reference, row)
     except Exception:  # noqa: BLE001 - the normal verdict stays
@@ -8109,14 +8139,21 @@ def page_detail_production(reference: str, row: dict[str, str | None], match: di
             detail = None
         production_views.apply_own_onboarding(guide, own + (" " + detail + "." if detail else ""))
     remote = _remote_start_html(reference, row) if vm_mode() else ""
+    remote_chip = ""
     if vm_mode() and not remote and not own:
-        # Owner report 2026-12-17 (CO-0906): the VM page said "Ready to onboard" with no way to start it. The VM never starts a
-        # create; it now links the same CO on the desktop dashboard (a plain GET in the owner's own browser, as the readiness
-        # card does), where the button and every gate are.
-        remote = _desktop_onboard_link_html(reference)
-    # Owner report 2026-12-18: the VM button is plain onboarding, as on the old VM; the "Runs on your PC" chip stays only on the
-    # desktop-link fallback card (remote start off).
-    remote_chip = "" if "action='" + REMOTE_START_PATH + "'" in remote else "<span class='chip chip-warn'>Runs on your PC</span>"
+        problem = remote_start_problem(reference, row)
+        if problem in ("already_created", "ids_present") and guide["verdict"] in ("onboarded", "onboarded_review"):
+            pass  # the banner already says the CO is onboarded: nothing is left to start or to explain
+        elif problem is not None or vm_remote_start_enabled():
+            # Owner report 2026-12-30 (CO-0920): with the VM button switched on, a CO without a button showed only "Runs on your
+            # PC", although the PC refused it too. The page now always says why there is no button.
+            remote, remote_chip = _remote_start_reason_html(reference, row, problem or "not_the_owner")
+        else:
+            # Owner report 2026-12-17 (CO-0906): the VM page said "Ready to onboard" with no way to start it. While the VM button
+            # is switched off it links the same CO on the desktop dashboard (a plain GET in the owner's own browser, as the
+            # readiness card does), where the button and every gate are.
+            remote = _desktop_onboard_link_html(reference)
+            remote_chip = "<span class='chip chip-warn'>Runs on your PC</span>"
     remote_card = ("<section class='card' aria-labelledby='co-remote-title'><div class='card-head'><h2 id='co-remote-title' "
                    "class='pill'>Onboard in production</h2>" + remote_chip + "</div>"
                    + remote + "</section>") if remote else ""
@@ -8521,7 +8558,10 @@ def render_onboard_queue(flt: str = "", sort: str = "", direction: str = "", fil
         hand_entered = hand_entered_onboarded(check, row.get("Onboarding_Stage__c")) or unverified
         created = (create["code"] in production_views.CREATED_OUTCOMES or bool(check and check["code"] == "onboarded")
                    or hand_entered or renewed)
-        flags = {"blocked": supported and bool(check and check["blocked"]) and not hand_entered,
+        # A Surface-only CO never carries the Account UUID, so once the clone holds the tenant this dashboard created, the check
+        # names it a duplicate: never "Blocked" for its own create.
+        own_tenant = route == SURFACE_ENGINE and create["code"] in production_views.CREATED_OUTCOMES
+        flags = {"blocked": supported and bool(check and check["blocked"]) and not hand_entered and not own_tenant,
                  "ready": supported and bool(check) and not check["blocked"] and not created,
                  "approved": supported and approval["state"] == "valid", "created": created}
         renewal_route = create_ui._row_route(row) == production_approval.SURFACE_RENEWAL_ROUTE
@@ -8589,7 +8629,7 @@ def render_onboard_queue(flt: str = "", sort: str = "", direction: str = "", fil
             create_cell = (_chip("chip-neutral", "Created by hand") if item["hand_entered"] and not created_here
                            and item["create"]["code"] not in production_views.CREATED_OUTCOMES
                            else _chip(item["create"]["css"], item["create"]["label"]))
-            if route_for(row) == CASE3_ENGINE and item["create"]["code"] in production_views.CREATED_OUTCOMES:
+            if route_for(row) in SURFACE_ROUTES and item["create"]["code"] in production_views.CREATED_OUTCOMES:
                 try:  # owner request 2026-11-05 (CO-0841): what the run could not finish in BackOffice, on the queue too
                     actions = case3_followup.action_items(production_records_parent(), ref)
                 except Exception:  # noqa: BLE001 - unreadable follow-up log: the CO page shows the details
@@ -8597,7 +8637,7 @@ def render_onboard_queue(flt: str = "", sort: str = "", direction: str = "", fil
                 if actions:
                     create_cell += (_chip("chip-warn", "Action needed in BackOffice") + "<span class='sub'>"
                                     + escape(" ".join(actions)) + "</span>")
-            if route_for(row) in (CE_ENGINE, CASE3_ENGINE) and item["create"]["code"] in production_views.CREATED_OUTCOMES:
+            if route_for(row) in (CE_ENGINE, CASE3_ENGINE, SURFACE_ENGINE) and item["create"]["code"] in production_views.CREATED_OUTCOMES:
                 create_cell += _audit_chip(ref)
             onboarding = "<a class='co' href='" + escape(_with_back(_co_page_href(ref), back_view)) + "'>" + escape(ref) + "</a>"
         elif create_ui._row_route(row) == production_approval.SURFACE_RENEWAL_ROUTE:
@@ -8908,7 +8948,8 @@ def _summary_approval_html(summary: dict[str, Any], digest: str, blockers: list[
 
 
 _APPROVAL_SCOPE_LABELS = {production_approval.SCOPE: "One CO, CE-only",
-                          production_approval.CASE3_SCOPE: "One CO, Surface & Credential Exposure"}
+                          production_approval.CASE3_SCOPE: "One CO, Surface & Credential Exposure",
+                          production_approval.SURFACE_NEW_SCOPE: "One CO, Surface-only"}
 
 
 def _create_approval_html(reference: str) -> str:
@@ -8966,7 +9007,72 @@ REMOTE_START_REFUSAL_TEXT = {
     "pc_offline": "Onboarding was not started: the onboarding PC is not connected, so nothing was requested. Check that the PC is on "
                   "and its dashboard was started with remote start, then try again.",
     "rate_limited": "Onboarding was not started: three starts in the last hour. Try again later.",
+    # Why this CO has no button (owner report 2026-12-30, CO-0920): every code of ``remote_start_problem`` has its own words.
+    "not_approved": "This CO is not Approved in Salesforce. Approve it there; the button appears after the next data refresh.",
+    "already_created": "This CO already has a production create from this dashboard. It is never created twice.",
+    "ids_present": "Salesforce already holds an Account UUID or a Surface Account ID for this CO, so a tenant exists. It is never "
+                   "created twice.",
+    "subdomains_not_supported": "The CO lists subdomains. The production create does not enter subdomains yet, so this CO is onboarded "
+                                "by hand in BackOffice.",
+    "domains_invalid": "The Main Domain or the Alternate Domains of this CO are missing or not valid domain names. Correct them in "
+                       "Salesforce; the button appears after the next data refresh.",
+    "networks_not_supported": "The CO lists a network (IP range). The production create does not enter networks yet, so this CO is "
+                              "onboarded by hand in BackOffice.",
+    "main_domain_missing": "This CO needs one valid Main Domain in Salesforce. Correct it there; the button appears after the next "
+                           "data refresh.",
+    "email_domain_invalid": "The Email Domains of this CO are missing or not valid domain names. Correct them in Salesforce; the "
+                            "button appears after the next data refresh.",
+    "email_domain_not_single": "This Product and Type needs exactly one Email Domain in Salesforce. Correct it there; the button "
+                               "appears after the next data refresh.",
+    "region_not_supported": "The Surface Tenant Region of this CO is US or IL. Tenants are created in the EU region only, so this CO is "
+                            "onboarded by hand in the BackOffice of its region.",
+    "duplicate_in_production": "The production copy already holds a tenant with the name or a domain of this CO. Check it in "
+                               "BackOffice; the match is shown on this page.",
+    "prior_attempt_needs_review": "An earlier onboarding of this CO was started and its result was not confirmed. Check the tenant in "
+                                  "BackOffice first; it is never repeated automatically.",
+    "approval_expired": "The production approval of this CO expired before it was used. A new approval must be issued on the PC; this "
+                        "page follows within one hour.",
+    "approval_consumed": "The production approval of this CO was already used by an earlier run. Check the tenant in BackOffice first; "
+                         "it is never repeated automatically.",
+    "too_early": "The licence starts more than 2 days from now, so onboarding is not open yet. If the CSM asked for an early "
+                 "activation, use the onboarding page on the PC.",
+    "route_not_supported": "This Product and Type has no automated production onboarding yet, on this server or on the PC. Onboard "
+                           "it by hand in BackOffice.",
+    "co_unavailable": "The details of this CO are not on this server yet. Wait for the next data refresh and reload the page.",
+    "records_unavailable": "The create records cannot be read on this server, so nothing can be started. Try again in a few minutes.",
+    "not_the_owner": "Only the owner account can start a production onboarding from this server. Ask the owner to start it.",
+    "remote_start_not_enabled": "Starting an onboarding from this server is switched off. Use the dashboard on the PC.",
+    "store_unavailable": "The request could not be saved on this server. Nothing was started.",
+    "invalid_request": "The request did not match a CO. Nothing was started.",
 }
+_REMOTE_START_CHIPS = {"already_created": ("chip-ok", "Already created"), "ids_present": ("chip-ok", "Already onboarded"),
+                       "not_approved": ("chip-warn", "Not approved"), "route_not_supported": ("chip-warn", "No automated route"),
+                       "subdomains_not_supported": ("chip-warn", "No automated route"),
+                       "networks_not_supported": ("chip-warn", "No automated route"),
+                       "region_not_supported": ("chip-warn", "No automated route"),
+                       "domains_invalid": ("chip-warn", "Fix in Salesforce"), "not_the_owner": ("chip-warn", "Owner only"),
+                       "main_domain_missing": ("chip-warn", "Fix in Salesforce"),
+                       "email_domain_invalid": ("chip-warn", "Fix in Salesforce"),
+                       "email_domain_not_single": ("chip-warn", "Fix in Salesforce"),
+                       "duplicate_in_production": ("chip-bad", "Tenant exists"),
+                       "prior_attempt_needs_review": ("chip-warn", "Needs review"),
+                       "approval_consumed": ("chip-warn", "Needs review"), "approval_expired": ("chip-warn", "Approval expired"),
+                       "too_early": ("chip-warn", "Not open yet")}
+
+
+def _remote_start_reason_html(reference: str, row: Any, code: str) -> tuple[str, str]:
+    """(body, chip) of the VM card of a CO that has no button: the one real reason and its code; no link, no control."""
+    text = REMOTE_START_REFUSAL_TEXT.get(code, "Onboarding cannot start for this CO.")
+    pair = ""
+    if code == "route_not_supported" and isinstance(row, dict):
+        pair = ("<p class='note'>Product: " + escape(str(row.get("Onboarding_Product__c") or "not set")) + ". Type: "
+                + escape(str(row.get("Onboarding_Type__c") or "not set")) + ".</p>")
+    if code == "too_early":
+        window = _remote_start_window(reference)
+        if window is not None:
+            pair = "<p class='note'>Licence start: " + escape(window["start"]) + ". Opens on " + escape(window["opens"]) + ".</p>"
+    return ("<p class='lede'>" + escape(text) + "</p>" + pair + "<p class='note'>Code: <code>" + escape(code) + "</code></p>",
+            _chip(*_REMOTE_START_CHIPS.get(code, ("chip-warn", "Not available"))))
 
 
 def _remote_start_html(reference: str, row: Any) -> str:
@@ -8987,6 +9093,14 @@ def _remote_start_html(reference: str, row: Any) -> str:
                     + ("started at " + escape(str(request["delivered_at"])[11:16]) + " UTC: sign in with SSO and MFA in the "
                        "BackOffice window." if request.get("delivered_at") else "starting (within 20 seconds).")
                     + "</p>")
+    if (create_ui._row_route(row) in production_approval.NAME_BOUND_ROUTES  # noqa: SLF001
+            and tenant_name_decision.needs_confirmation(" ".join(str(row.get("Account_Name__c") or "").split()).rstrip(". "))):
+        note = ("<p class='note'>The account name is over 40 characters: confirm the short tenant name on the PC dashboard first, or "
+                "the run stops before BackOffice opens.</p>") + note
+    other = _other_open_approval(reference)
+    if other is not None:  # a note, not a refusal: this copy can be one hour old, and the PC knows whether it is still open
+        note = ("<p class='note'>" + escape(other) + " has an open production approval, and only one CO can have one. If it is still "
+                "open on the PC, this start is refused: finish " + escape(other) + " first.</p>") + note
     # Owner report 2026-12-18: the button reads like the old VM's plain onboarding button (same label as the desktop button).
     return ("<form class='start-form' method='post' action='" + REMOTE_START_PATH + "'>"
             "<input type='hidden' name='reference' value='" + escape(reference) + "'>"
@@ -9018,9 +9132,10 @@ def _co_ready_card(reference: str, row: dict[str, str | None] | None, *, match: 
     except Exception:  # noqa: BLE001 - the row then names no last run
         session = None
     data_problem = None
-    if isinstance(row, dict) and route_for(row) == CASE3_ENGINE:  # the run's own Case 3 rule, from the page's cached source read
+    if isinstance(row, dict) and route_for(row) in SURFACE_ROUTES:  # the run's own domain rule, from the page's cached source read
+        read_source = case3_source_display if route_for(row) == CASE3_ENGINE else surface_source_display
         try:
-            data_problem = attended_runner.case3_domain_problem(case3_source_display(reference))
+            data_problem = attended_runner.case3_domain_problem(read_source(reference))
         except Exception:  # noqa: BLE001 - an unreadable source is "unavailable", never "ready"
             data_problem = production_views.DATA_SOURCE_UNREADABLE
     items = production_views.onboard_checklist(
@@ -9034,11 +9149,14 @@ def _co_ready_card(reference: str, row: dict[str, str | None] | None, *, match: 
     # SSO, MFA, every gate) still runs only on the desktop dashboard. Nothing is posted or started from the VM.
     desktop_url = DESKTOP_DASHBOARD_ADDRESS + "/onboard/" + quote(reference, safe="")
     remote_html = _remote_start_html(reference, row) if vm else ""
+    problem = remote_start_problem(reference, row) if vm and not remote_html else None
     where = ("<p class='lede'>Onboarding runs from the desktop dashboard</p><p class='note'>Desktop address: <code>"
              + escape(DESKTOP_DASHBOARD_ADDRESS) + "</code></p><p><a class='btn' href='" + escape(desktop_url, quote=True)
              + "' target='_blank' rel='noopener noreferrer'>Open this CO on my PC</a></p>") if vm else ""
     if remote_html:  # owner report 2026-12-18: with the VM button on, the card offers plain onboarding only (as the old VM did)
         where = remote_html
+    elif problem is not None or (vm and vm_remote_start_enabled()):  # 2026-12-30 (CO-0920): the real reason, as on the CO page
+        where = _remote_start_reason_html(reference, row, problem or "not_the_owner")[0]
     rows = "".join(_check_item(item["label"], escape(item["detail"]), _chip(*production_views.CHECK_CHIPS[item["status"]]))
                    for item in items)
     phase, text = state["phase"], state["text"]
@@ -9240,7 +9358,8 @@ def _case3_values_card(reference: str, row: dict[str, str | None] | None) -> str
     The values are the plan the production dry run verified (``case3_values``); the card also lists the manual steps and the HAR
     capture. "" for any other CO. No form, button, link or script; every value is escaped; any failure shows "do not onboard".
     """
-    if dry_ui.route_for_row(row) is None or not isinstance(row, dict):
+    route = route_for(row) if isinstance(row, dict) else None
+    if route not in SURFACE_ROUTES or not isinstance(row, dict):
         return ""
     head = ("<section class='card sheet-card' aria-labelledby='co-sheet-title'><div class='card-head'>"
             "<h2 id='co-sheet-title' class='pill'>Add Account values</h2></div>")
@@ -9261,10 +9380,12 @@ def _case3_values_card(reference: str, row: dict[str, str | None] | None) -> str
         return refused("account_uuid_set")
     if str(row.get("Surface_Account_ID__c") or "").strip():
         return refused("surface_account_id_set")
+    if vm_mode():  # no Salesforce read here: "cannot be derived, do not onboard" would contradict the button of the same page
+        return head + "<p class='note'>The values are " + escape(production_views.UNAVAILABLE_ON_SERVER) + ".</p></section>"
     try:
-        _revision, plan = case3_values_display(reference)
+        _revision, plan = (case3_values_display if route == CASE3_ENGINE else surface_values_display)(reference)
         rows = case3_sheet.rows(plan)
-        steps = case3_sheet.after_steps(str(plan["texts"]["Company name"]), reference)
+        steps = case3_sheet.after_steps(str(plan["texts"]["Company name"]), reference, exposure=route == CASE3_ENGINE)
         overview = _case3_summary_html(case3_summary.build(plan), reference)
     except Exception as error:  # noqa: BLE001 - a stable code or "unavailable"; never exception text
         code = str(error)
@@ -9284,8 +9405,9 @@ def _case3_values_card(reference: str, row: dict[str, str | None] | None) -> str
 
 def _add_account_values_card(reference: str, row: dict[str, str | None] | None, route: str | None, *, match: dict[str, Any] | None,
                              start_iso: str | None, country: str | None = None) -> str:
-    """The "Add Account values" card of the production review page: Case 3 has its own, everything else the CE-only sheet."""
-    if route == CASE3_ENGINE:
+    """The "Add Account values" card of the production review page: Case 3 and Surface-only have their own, everything else the
+    CE-only sheet."""
+    if route in SURFACE_ROUTES:
         return _case3_values_card(reference, row)
     return _onboarding_sheet_card(reference, row, match=match, ce_route=route == CE_ENGINE, start_iso=start_iso, country=country)
 
@@ -9305,6 +9427,18 @@ attended_runner.CASE3_SOURCE_READ = case3_source_display
 def case3_values_display(reference: str) -> tuple[str, dict[str, Any]]:
     """``case3_values`` as a cached display read, so the CO page can start it with its other reads (a failure is not cached)."""
     return case3_values(reference)
+
+
+@_display_cached
+def surface_source_display(reference: str) -> Any:
+    """One Surface-only source read (CO + DealHub) per CO for the readiness card. Fresh outside a display GET."""
+    return surface_fill_source(reference)
+
+
+@_display_cached
+def surface_values_display(reference: str) -> tuple[str, dict[str, Any]]:
+    """``surface_values`` (the Surface-only create plan) as a cached display read, as ``case3_values_display``."""
+    return attended_runner.surface_values(reference)
 
 
 def _queued_start_date(reference: str) -> str | None:
@@ -9590,10 +9724,9 @@ def _salesforce_ready_for_create() -> bool:
 
 
 def _case3_tenant_name(reference: str, row: dict[str, str | None] | None) -> str | None:
-    """Case 3 only: the exact tenant name the create would type (the account display name, or the owner-confirmed short name of
-    a long one, docs/60); None for any other route, an unconfirmed long name or an unreadable name file. Never a guess."""
-    if not row or (row.get("Onboarding_Product__c"), row.get("Onboarding_Type__c")) != (
-            "Surface & Credential Exposure", "New Product Onboarding"):
+    """Case 3 and Surface-only: the exact tenant name the create would type (the account display name, or the owner-confirmed short
+    name of a long one, docs/60); None for any other route, an unconfirmed long name or an unreadable name file. Never a guess."""
+    if not row or route_for(row) not in SURFACE_ROUTES:
         return None
     try:
         display = attended_runner.surface_names(str(row.get("Account_Name__c") or "")).tenant_name
@@ -9670,7 +9803,7 @@ def _production_create_html(reference: str, row: dict[str, str | None] | None, s
         if progress is not None:
             if not progress["done"] and (progress["failed"]
                                          or (PRODUCTION_RUNS.get(reference) or {}).get("route") in (
-                                             "case_3_combined_baseline", production_approval.SURFACE_RENEWAL_ROUTE)):
+                                             CASE3_ENGINE, SURFACE_ENGINE, production_approval.SURFACE_RENEWAL_ROUTE)):
                 # Case 3: nothing is written automatically, so the owner's review button must stay reachable under the bar.
                 # A stopped run (a refusal before anything was created): the button stays under the reason so it can be retried;
                 # the gate itself still blocks it after a real attempt (prior_attempt_needs_review) or a consumed approval.
@@ -9706,9 +9839,10 @@ def runner_log_dir() -> Path | None:
 def _launch_production_create(reference: str, revision: str, env: dict[str, str], route: str | None = None) -> Any:
     """Start the one visible production runner process (desktop only); None when it cannot be started.
 
-    ``route`` is None for CE-only (the argument list is unchanged), the Case 3 route (``--route`` is added) or the Surface
-    renewal (its own ``--production-surface-renewal`` run, owner go 2026-11-03)."""
-    if route not in (None, "case_3_combined_baseline", production_approval.SURFACE_RENEWAL_ROUTE):
+    ``route`` is None for CE-only (the argument list is unchanged), another guarded create of the runner (``--route`` is added: Case 3,
+    and Surface-only since 2026-12-30) or the Surface renewal (its own ``--production-surface-renewal`` run, owner go 2026-11-03)."""
+    if route not in (None, *(r for r in attended_runner.PRODUCTION_CREATE_ROUTES if r != CE_ENGINE),
+                     production_approval.SURFACE_RENEWAL_ROUTE):
         return None
     if (not REFERENCE.fullmatch(reference) or not revision or not local_browser_launch_allowed()
             or not ATTENDED_CE_ONLY_RUNNER.is_file()):
@@ -9847,9 +9981,10 @@ def _production_run_progress_steps(reference: str) -> dict[str, Any] | None:
             refusal = None
         return surface_renewal_followup.progress(parent, reference, run["since"],
                                                  running=create_ui.LAUNCHES.busy() or run.get("follow") is None, refusal=refusal)
-    if run.get("route") == "case_3_combined_baseline":
+    if run.get("route") in SURFACE_ROUTES:
         return case3_followup.progress(production_records_parent(), reference, run["since"],
-                                       running=create_ui.LAUNCHES.busy() or run.get("follow") is None, follow=run.get("follow"))
+                                       running=create_ui.LAUNCHES.busy() or run.get("follow") is None, follow=run.get("follow"),
+                                       route=run["route"])
     running = create_ui.LAUNCHES.busy() or run.get("follow") is None
     return create_ui.production_progress(production_records_parent(), reference, run["since"], running=running,
                                          follow=run.get("follow"))
@@ -9907,15 +10042,90 @@ def remote_start_problem(reference: str, row: Any) -> str | None:
         return "co_unavailable"
     if row.get("Onboarding_Approval_Status__c") != "Approved":
         return "not_approved"
-    if create_ui._row_route(row) is None:  # noqa: SLF001 - the route the create itself approves (CE-only New or Case 3 New)
+    route = create_ui._row_route(row)  # noqa: SLF001 - the route the create itself approves
+    if route is None:
         return "route_not_supported"
+    renewal = route == production_approval.SURFACE_RENEWAL_ROUTE
     try:
-        records = production_views.create_records_by_co(production_records_parent(), missing_is_unavailable=True)
+        parent = production_records_parent()
+        records = production_views.create_records_by_co(parent, missing_is_unavailable=True)
+        history = create_ui.load_co_records(parent, reference) if records["state"] != "unreadable" else []
     except Exception:  # noqa: BLE001 - fail closed
         return "records_unavailable"
-    if records["state"] == "ok" and (records["by_co"].get(reference) or {}).get("outcome") in production_views.CREATED_OUTCOMES:
+    if records["state"] == "unreadable":  # not received yet ("unavailable") is no reason to refuse: the PC holds the records
+        return "records_unavailable"
+    if (records["by_co"].get(reference) or {}).get("outcome") in production_views.CREATED_OUTCOMES:
         return "already_created"
+    if not renewal and create_ui.co_status(history)["blocking"]:
+        return "prior_attempt_needs_review"
+    if not renewal:  # what the PC would refuse for the same row, said before the click
+        if any(str(row.get(field) or "").strip() for field in ("Account_UUID__c", *(
+                ("Surface_Account_ID__c",) if route in production_approval.NAME_BOUND_ROUTES else ()))):
+            return "ids_present"
+    if route in production_approval.NAME_BOUND_ROUTES:  # the run's own domain rule, on the published CO fields
+        try:
+            subdomains = attended_runner.classify_surface_domains(row.get("Main_Domain__c"), row.get("Alternate_Domains__c"))[2]
+        except attended_runner.SurfaceSourceError as error:
+            if str(error) == "surface_networks_not_supported":
+                return "networks_not_supported"
+            return "domains_invalid"
+        except Exception:  # noqa: BLE001 - cannot be judged here: the PC judges it before anything opens
+            subdomains = ()
+        if subdomains:
+            return "subdomains_not_supported"
+    from tools import issue_production_approval as issuer_tool  # the SAME row rule the PC applies when it records the approval
+
+    problem = issuer_tool.eligibility_problem(row, reference)
+    if problem is not None:
+        return _ELIGIBILITY_REASONS.get(problem, "co_unavailable")
+    return _remote_start_snapshot_problem(reference, row, renewal)
+
+
+# ``issue_production_approval.eligibility_problem`` code -> the reason this page shows.
+_ELIGIBILITY_REASONS = {"main_domain_missing": "main_domain_missing", "email_domain_invalid": "email_domain_invalid",
+                        "email_domain_not_single": "email_domain_not_single", "account_uuid_present": "ids_present",
+                        "surface_account_id_present": "ids_present"}
+
+
+def _remote_start_snapshot_problem(reference: str, row: dict[str, Any], renewal: bool) -> str | None:
+    """The refusals of the PC that the published data already shows (review 2026-12-30: the VM offered a button the PC refused, and
+    the refusal is not shown here). Only a definite "no" counts; anything unknown or not published yet is left to the PC."""
+    from integration.onboarding import production_match as region_rule
+
+    if region_rule.region_of(attended_runner._snapshot_region(reference)) in ("US", "IL"):  # noqa: SLF001
+        return "region_not_supported"
+    approval = _published_approval(reference)
+    if approval["state"] == "expired":
+        return "approval_expired"
+    if approval["state"] in ("consumed", "superseded"):
+        return "approval_consumed"
+    if renewal:  # an existing tenant: the run finds it itself, and a renewal has no start window here
+        return None
+    code = production_views.production_check(_match_of(reference, row.get("Onboarding_Product__c"),
+                                                       row.get("Onboarding_Type__c")))["code"]
+    if code in create_ui.DUPLICATE_CODES:
+        return "duplicate_in_production"
+    if approval["state"] != "valid" and _remote_start_window(reference) is not None:  # a live approval may carry the CSM exception
+        return "too_early"
     return None
+
+
+def _published_approval(reference: str) -> dict[str, Any]:
+    """``production_views.pick_approval`` of the published copy; an unreadable or missing copy is no finding (the PC decides)."""
+    return production_views.approval_for_co(approvals_read_path(), reference, production_now(), missing_is_unavailable=True)
+
+
+def _other_open_approval(reference: str) -> str | None:
+    """Another CO with a live approval in the published copy: the PC records one live approval at a time."""
+    listing = production_views.list_approvals(approvals_read_path(), production_now(), missing_is_unavailable=True)
+    return next((item["co_reference"] for item in listing["items"]
+                 if item["state"] == "valid" and item["co_reference"] != reference), None)
+
+
+def _remote_start_window(reference: str) -> dict[str, Any] | None:
+    """The Start-minus-2-days window when it is still CLOSED, else None (open, or the start date is not known here)."""
+    window = production_views.timing_window(_prod_view_start(reference) or "", production_now().date(), ONBOARD_DAYS_BEFORE_START)
+    return window if window["state"] == "closed" else None
 
 
 def _owner_session_live(operator: str) -> bool:
@@ -10023,7 +10233,7 @@ def _issue_one_co_approval(inputs: create_ui.Inputs, reference: str, revision: s
 
         if issuer_tool.org_problem(os.environ, org_probe, inputs.now) is not None:
             return False
-        tenant = inputs.case3_tenant_name if route == CASE3_ENGINE else None
+        tenant = inputs.case3_tenant_name if route in production_approval.NAME_BOUND_ROUTES else None
         early = early_activation is True
         issuer_tool.build_approval(
             path=PRODUCTION_APPROVAL_PATH,
@@ -10310,7 +10520,7 @@ def _audit_case3_move(reference: str) -> str | None:
     if vm_mode() or datetime.now(timezone.utc).timestamp() < AUDIT_MOVE_HOLD.get(reference, 0.0):
         return None
     item = audit_views(fresh=True).get(reference)
-    if not item or item.get("route") != "case3" or not item.get("finished"):
+    if not item or item.get("route") not in ("case3", "surface_only") or not item.get("finished"):
         return None
     parent = production_records_parent()
     if case3_followup.last_stage(parent, reference) != case3_followup.SCAN_STAGE_FROM:
@@ -10339,7 +10549,7 @@ def _audit_move_tick() -> None:
     """After a clone load or a live read: the Case 3 scan moves that the audit now allows. Never raises."""
     try:
         for reference, item in audit_views(fresh=True).items():
-            if item.get("route") == "case3" and item.get("finished"):
+            if item.get("route") in ("case3", "surface_only") and item.get("finished"):
                 _audit_case3_move(reference)
     except Exception:  # noqa: BLE001
         pass
@@ -10523,7 +10733,7 @@ def primary_user_gate(reference: str, row: Any) -> str | None:
         history = create_ui.load_co_records(parent, reference)
     except Exception:  # noqa: BLE001
         return "records_unreadable"
-    if not any(r.get("outcome") == "readback_verified" and r.get("route") == CASE3_ENGINE for r in history):
+    if not any(r.get("outcome") == "readback_verified" and r.get("route") in SURFACE_ROUTES for r in history):
         return "no_verified_case3_create"
     with _PRODUCTION_RUNS_LOCK:
         if (PRIMARY_USER_RUNS.get(reference) or {}).get("running") or (PRIMARY_USER_RUNS.get(reference) or {}).get("stage_moving"):
@@ -10619,7 +10829,7 @@ def _primary_user_card(reference: str) -> str:
         history = create_ui.load_co_records(parent, reference)
     except Exception:  # noqa: BLE001
         return ""
-    if not any(r.get("outcome") == "readback_verified" and r.get("route") == CASE3_ENGINE for r in history):
+    if not any(r.get("outcome") == "readback_verified" and r.get("route") in SURFACE_ROUTES for r in history):
         return ""
     row = _read_primary_user_row(reference)
     user, problem = primary.plan(row)
@@ -13191,10 +13401,13 @@ class Handler(BaseHTTPRequestHandler):
             code, view = case3_followup.review(follow_inputs, verified, read_row())
             if code != "ready":
                 refuse(code); return
-            body = ("<h2>Write the Account ID and UUID to Salesforce, then move the stage</h2><dl><dt>CO</dt><dd>" + escape(reference)
+            both = len(view["fields"]) > 1  # Case 3 writes both IDs, Surface-only its Surface Account ID
+            body = ("<h2>Write the " + ("Account ID and UUID" if both else "Surface Account ID")
+                    + " to Salesforce, then move the stage</h2><dl><dt>CO</dt><dd>" + escape(reference)
                     + "</dd><dt>Salesforce fields (currently empty ones only)</dt><dd><code>" + escape(view["fields"][0])
-                    + "</code> ends with <code>" + escape(view["id_tail"]) + "</code>; <code>" + escape(view["fields"][1])
-                    + "</code> ends with <code>" + escape(view["uuid_tail"]) + "</code></dd><dt>Then, as a separate write</dt><dd>"
+                    + "</code> ends with <code>" + escape(view["id_tail"]) + "</code>"
+                    + ("; <code>" + escape(view["fields"][1]) + "</code> ends with <code>" + escape(view["uuid_tail"]) + "</code>"
+                       if both else "") + "</dd><dt>Then, as a separate write</dt><dd>"
                     "<code>Onboarding_Stage__c</code>: " + escape(view["stage_from"]) + " &rarr; " + escape(view["stage_to"])
                     + "</dd></dl><p class='note'>The values come from the verified production create of this CO. Each write is read back; "
                       "a failed or uncertain write stops here and is never repeated by this page. No other field changes. The "

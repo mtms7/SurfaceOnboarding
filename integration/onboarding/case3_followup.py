@@ -8,6 +8,9 @@ write (``production_create_ui.handle_uuid_review`` / ``handle_uuid_confirm``) bu
 2. ``Request Approved -> Account Scanning``, only after (1) read back as verified. This is the ONLY Case 3 stage move; later stages stay
    manual. The CE-only stage plan still refuses Case 3.
 
+A verified Surface-only New create (owner request 2026-12-30, CO-0920) takes exactly the same steps, except that only the Surface
+Account ID is written: the route of the verified record decides (``FOLLOWUP_ROUTES``), and the CO must still be on that route.
+
 Every write: fresh read, identical plan twice, an intent line on disk BEFORE the write, ONE fixed-argv write, read-after-write, a result
 line. A failed, rejected or uncertain step is never retried by this module. Both production lock constants must be True; the VM is read
 only. Records never hold the full IDs (last four characters only). Nothing here runs a process: the caller passes ``read_row`` and
@@ -34,6 +37,7 @@ from .production_create_ui import OneTimeTokens
 WRITES_FILE = "case3-followup-writes.jsonl"
 STAGE_FROM, STAGE_TO = "Request Approved", "Account Scanning"
 VERIFIED_OUTCOME = "readback_verified"
+FOLLOWUP_ROUTES = (ids_wb.CASE3_ROUTE, ids_wb.SURFACE_NEW_ROUTE)  # the creates with Surface
 TOKENS = OneTimeTokens()
 _STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 
@@ -55,15 +59,27 @@ def _both_constants() -> bool:
     return readiness.PRODUCTION_RUNNER_SUPPORTED is True and readiness.PRODUCTION_DRY_RUN_SUPPORTED is True
 
 
-def stage_plan(co_row: Any) -> stage_wb.StagePlan:
-    """The one Case 3 stage move: ready only from exactly ``Request Approved`` on the Case 3 New route."""
+def _on_route(co_row: Mapping[str, Any], route: Any = None) -> bool:
+    """The CO is on ``route`` (None: on any follow-up route)."""
+    pair = (co_row.get("Onboarding_Product__c"), co_row.get("Onboarding_Type__c"))
+    return any(pair == ids_wb.ROUTE_PAIRS[item] for item in (FOLLOWUP_ROUTES if route is None else (route,)))
+
+
+def ids_words(route: Any) -> str:
+    """What the ID write of ``route`` is called on the page."""
+    return "Surface Account ID" if route == ids_wb.SURFACE_NEW_ROUTE else "Account ID and UUID"
+
+
+def stage_plan(co_row: Any, route: Any = None) -> stage_wb.StagePlan:
+    """The one Case 3 / Surface-only stage move: ready only from exactly ``Request Approved`` on those New routes. ``route`` is the
+    route the tenant was created on: a CO moved to the other product since then is refused."""
     def blocked(reason: str) -> stage_wb.StagePlan:
         return stage_wb.StagePlan("blocked", reason, "", STAGE_TO)
 
     if not isinstance(co_row, Mapping) or stage_wb.STAGE_FIELD not in co_row or not isinstance(co_row.get("Id"), str):
         return blocked("row_unreadable")
-    if (co_row.get("Onboarding_Product__c") != ids_wb.CASE3_PRODUCT or co_row.get("Onboarding_Type__c") != ids_wb.CASE3_TYPE):
-        return blocked("route_not_case3_new")
+    if not _on_route(co_row, route):
+        return blocked("route_not_surface_new" if route == ids_wb.SURFACE_NEW_ROUTE else "route_not_case3_new")
     current = co_row.get(stage_wb.STAGE_FIELD)
     if current == STAGE_TO:
         return stage_wb.StagePlan("already_present", "already_present", STAGE_TO, STAGE_TO)
@@ -133,13 +149,13 @@ def _newest_verified(verified_records: Any, co: str) -> dict[str, Any] | None:
     found = []
     for item in verified_records if isinstance(verified_records, Sequence) and not isinstance(verified_records, str) else ():
         stamp = item.get("recorded_at") if isinstance(item, Mapping) else None
-        if (isinstance(item, Mapping) and item.get("outcome") == VERIFIED_OUTCOME and item.get("route") == ids_wb.CASE3_ROUTE
+        if (isinstance(item, Mapping) and item.get("outcome") == VERIFIED_OUTCOME and item.get("route") in FOLLOWUP_ROUTES
                 and item.get("co_reference") == co and isinstance(stamp, str) and _STAMP.fullmatch(stamp)):
             found.append(item)
     if not found:
         return None
     best = max(found, key=lambda item: item["recorded_at"])
-    return {"account_id": best.get("account_id"), "account_uuid": best.get("account_uuid")}
+    return {"account_id": best.get("account_id"), "account_uuid": best.get("account_uuid"), "route": best["route"]}
 
 
 def build_lock(inputs: FollowupInputs) -> str | None:
@@ -165,10 +181,10 @@ def _blocker(inputs: FollowupInputs, row: Any, verified_records: Any) -> tuple[s
     revision = row.get("LastModifiedDate")
     if not isinstance(revision, str) or not revision:
         return "revision_changed", {}, ""
-    plan = ids_wb.plan("production", ids_wb.CASE3_ROUTE, row, evidence, revision, revision, True)
+    plan = ids_wb.plan("production", evidence["route"], row, evidence, revision, revision, True)
     if plan.status in ("blocked", "conflict"):
         return plan.reason, {}, ""
-    moved = stage_plan(row)
+    moved = stage_plan(row, evidence["route"])
     if moved.status == "blocked":
         return moved.reason, {}, ""
     if plan.status == "already_present" and moved.status == "already_present":
@@ -195,7 +211,7 @@ def review(inputs: FollowupInputs, verified_records: Any, row: Any, *, tokens: A
     if code is not None:
         return code, {}
     token = (tokens or TOKENS).issue("case3_followup", inputs.reference, _ids_binding(inputs.reference, revision, evidence))
-    return "ready", {"token": token, "fields": [ids_wb.ID_FIELD, ids_wb.UUID_FIELD], "revision": revision,
+    return "ready", {"token": token, "fields": list(ids_wb.ROUTE_FIELDS[evidence["route"]]), "revision": revision,
                      "id_tail": str(evidence["account_id"])[-4:], "uuid_tail": str(evidence["account_uuid"])[-4:],
                      "stage_from": STAGE_FROM, "stage_to": STAGE_TO}
 
@@ -242,7 +258,7 @@ def confirm(values: Mapping[str, Any], inputs: FollowupInputs, verified_records:
         return _refused(ids)  # a gate or record problem before the write: nothing was sent
     if ids not in ("written_verified", "already_present"):
         return {"result": "stopped", "ids": ids, "stage": "skipped_ids_not_verified"}
-    stage = _write_stage(inputs, read_row, run_argv, target_org)
+    stage = _write_stage(inputs, read_row, run_argv, target_org, evidence["route"])
     done = stage in ("written_verified", "already_present")
     return {"result": "completed" if done else "stopped", "ids": ids, "stage": stage}
 
@@ -267,7 +283,7 @@ def after_verified_create(inputs: FollowupInputs, verified_records: Any, read_ro
     ids = _write_ids(inputs, read_row, run_argv, target_org, verified_records, evidence, revision)
     if ids not in ("written_verified", "already_present"):
         return {"ids": ids, "stage": "skipped_ids_not_verified"}
-    return {"ids": ids, "stage": _write_stage(inputs, read_row, run_argv, target_org)}
+    return {"ids": ids, "stage": _write_stage(inputs, read_row, run_argv, target_org, evidence["route"])}
 
 
 def _write_ids(inputs: FollowupInputs, read_row: Callable[[], Mapping[str, Any] | None], run_argv: Callable[[list[str]], bool],
@@ -283,7 +299,7 @@ def _write_ids(inputs: FollowupInputs, read_row: Callable[[], Mapping[str, Any] 
         return "revision_changed"
     if code == "already_complete":
         return "already_present"
-    plan = ids_wb.plan("production", ids_wb.CASE3_ROUTE, again, evidence, revision, revision, True)
+    plan = ids_wb.plan("production", evidence["route"], again, evidence, revision, revision, True)
     if plan.status == "already_present":
         return "already_present"
     try:
@@ -309,7 +325,8 @@ def _write_ids(inputs: FollowupInputs, read_row: Callable[[], Mapping[str, Any] 
             after = read_row()
         except Exception:
             after = None
-        outcome = "written_verified" if ids_wb.verify_after_write(after, evidence) == "verified" else "write_uncertain"
+        outcome = ("written_verified" if ids_wb.verify_after_write(after, evidence, evidence["route"]) == "verified"
+                   else "write_uncertain")
     try:
         _record(inputs.records_parent, inputs.reference, "ids", outcome, inputs.now, detail)
     except Exception:
@@ -318,14 +335,14 @@ def _write_ids(inputs: FollowupInputs, read_row: Callable[[], Mapping[str, Any] 
 
 
 def _write_stage(inputs: FollowupInputs, read_row: Callable[[], Mapping[str, Any] | None],
-                 run_argv: Callable[[list[str]], bool], target_org: str) -> str:
+                 run_argv: Callable[[list[str]], bool], target_org: str, route: str) -> str:
     if _last(inputs.records_parent, inputs.reference, "stage") not in (None, "written_verified"):
         return "stage_write_needs_review"
     try:
         row = read_row()
     except Exception:
         row = None
-    plan = stage_plan(row)
+    plan = stage_plan(row, route)
     if plan.status == "already_present":
         return "already_present"
     if plan.status != "ready_to_write":
@@ -368,7 +385,7 @@ USER_STAGE_FROM, USER_STAGE_TO = "Scan Completed Successfully", "User Created"
 def _move_plan(co_row: Any, from_stage: str, to_stage: str) -> stage_wb.StagePlan:
     if not isinstance(co_row, Mapping) or stage_wb.STAGE_FIELD not in co_row or not isinstance(co_row.get("Id"), str):
         return stage_wb.StagePlan("blocked", "row_unreadable", "", to_stage)
-    if (co_row.get("Onboarding_Product__c") != ids_wb.CASE3_PRODUCT or co_row.get("Onboarding_Type__c") != ids_wb.CASE3_TYPE):
+    if not _on_route(co_row):
         return stage_wb.StagePlan("blocked", "route_not_case3_new", "", to_stage)
     current = co_row.get(stage_wb.STAGE_FIELD)
     if current == to_stage:
@@ -411,7 +428,8 @@ def _guarded_move(inputs: FollowupInputs, verified_records: Any, read_row: Calla
                   to_stage: str) -> str:
     if inputs.sf_ready is not True:
         return "salesforce_session_not_ready"
-    if _newest_verified(verified_records, inputs.reference) is None:
+    evidence = _newest_verified(verified_records, inputs.reference)
+    if evidence is None:
         return "tenant_not_verified"
     if _last(inputs.records_parent, inputs.reference, "stage") not in (None, "written_verified"):
         return "stage_write_needs_review"
@@ -419,6 +437,8 @@ def _guarded_move(inputs: FollowupInputs, verified_records: Any, read_row: Calla
         row = read_row()
     except Exception:
         row = None
+    if isinstance(row, Mapping) and not _on_route(row, evidence["route"]):
+        return "route_not_case3_new"  # the CO left the route its tenant was created on: a person decides
     plan = planner(row)
     if plan.status == "already_present":
         return "already_present"
@@ -617,8 +637,8 @@ def scan_note(parent: Path, co: str) -> str | None:
     return scan_now.note(_last(parent, co, scan_now.STEP))
 
 
-def followup_card_html(parent: Path, co: str) -> str:
-    """The Case 3 follow-up part of the create card after a verified create: one review button, or the recorded state."""
+def followup_card_html(parent: Path, co: str, route: Any = ids_wb.CASE3_ROUTE) -> str:
+    """The Case 3 / Surface-only follow-up part of the create card after a verified create: one review button, or the recorded state."""
     from html import escape
 
     ids, stage = _last(parent, co, "ids"), _last(parent, co, "stage")
@@ -631,7 +651,8 @@ def followup_card_html(parent: Path, co: str) -> str:
         manual = ("<p class='note'>" + escape(edit_note(parent, co)) + "</p>"
                   + ("<p class='note'>" + escape(scanned) + "</p>" if scanned else ""))
     if ids == "written_verified" and stage == "written_verified":
-        return ("<p class='note'><strong>Onboarded:</strong> the Account ID and UUID are written to Salesforce and read back, "
+        written = "Surface Account ID is" if route == ids_wb.SURFACE_NEW_ROUTE else "Account ID and UUID are"
+        return ("<p class='note'><strong>Onboarded:</strong> the " + written + " written to Salesforce and read back, "
                 "and the stage is Account Scanning.</p>" + manual)
     for result, text in ((ids, "ids"), (stage, "stage")):
         if result in ("write_started", "write_uncertain"):
@@ -656,7 +677,11 @@ PROGRESS_STEPS = (
 )
 
 
-def progress(parent: Path, co: str, since: str, *, running: bool, follow: Mapping[str, str] | None = None) -> dict[str, Any]:
+SURFACE_NEW_PROGRESS_STEPS = tuple(label.replace("Account ID and UUID", "Surface Account ID") for label in PROGRESS_STEPS)
+
+
+def progress(parent: Path, co: str, since: str, *, running: bool, follow: Mapping[str, str] | None = None,
+             route: Any = ids_wb.CASE3_ROUTE) -> dict[str, Any]:
     """Steps of the Case 3 create started at ``since`` from recorded evidence only (records and the follow-up log).
 
     Same shape as ``production_create_ui.production_progress``. Since 2026-11-02 the IDs and the stage are written automatically
@@ -700,12 +725,13 @@ def progress(parent: Path, co: str, since: str, *, running: bool, follow: Mappin
         failed = str(refusal.get("refusal_reason") or "refused")
     elif not running and reached == 0:
         failed = "runner_ended_without_a_record"
+    labels = SURFACE_NEW_PROGRESS_STEPS if route == ids_wb.SURFACE_NEW_ROUTE else PROGRESS_STEPS
     steps = []
-    for index, label in enumerate(PROGRESS_STEPS):
+    for index, label in enumerate(labels):
         state = "done" if index < reached else ("failed" if failed else "active") if index == reached else "pending"
         steps.append((label, state))
-    done = reached == len(PROGRESS_STEPS)
+    done = reached == len(labels)
     current = ("Onboarded: tenant created and verified, IDs written, stage Account Scanning" if done
-               else PROGRESS_STEPS[reached] if reached < len(PROGRESS_STEPS) else "")
+               else labels[reached] if reached < len(labels) else "")
     return {"steps": steps, "percent": 100 if done else min(95, 5 + reached * 18), "current": current, "done": done,
             "failed": failed}

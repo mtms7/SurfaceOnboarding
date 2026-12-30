@@ -83,7 +83,7 @@ STATUS_TEXT = {
 # Reason code -> one plain sentence for the page (never free text from an exception).
 GATE_TEXT = {
     # Case 3 primary user (2026-11-06)
-    "no_verified_case3_create": "There is no verified Case 3 create for this CO.",
+    "no_verified_case3_create": "There is no verified Case 3 or Surface-only create for this CO.",
     "primary_user_running": "The primary-user step is already running for this CO: nothing new was started. Its progress "
                             "is on the CO page (it refreshes itself).",
     "primary_user_missing": "The CO has no Primary User contact in Salesforce.",
@@ -96,7 +96,7 @@ GATE_TEXT = {
     "co_unreadable": "The CO could not be read from Salesforce.",
     "no_verified_create": "There is no verified production create for this CO, so there is nothing to check.",
     "uuid_not_written": "The Account UUID is not written to Salesforce yet; the CE scan check comes after it.",
-    "case3_scan_manual": "Case 3 (Surface + CE): the automatic CE scan check and the later stage moves are CE-only. Check the scan in "
+    "case3_scan_manual": "Case 3 and Surface-only: the automatic CE scan check and its stage moves are CE-only. Check the scan in "
                          "BackOffice (Duration Per Scan) and move the later stages by hand.",
     "stage_not_account_scanning": "The Salesforce stage is not Account Scanning (moved by this dashboard), so no scan check runs.",
     "onboarding_completed": "This CO is already Onboarding Completed.",
@@ -114,7 +114,7 @@ GATE_TEXT = {
     "approval_superseded": "The create approval was superseded.",
     "approval_unreadable": "The approval record cannot be read.",
     "approval_revision_drift": "The CO changed in Salesforce since the approval: issue a new approval.",
-    "route_not_ce_only_new": "This CO is not a CE-only New onboarding.",
+    "route_not_ce_only_new": "This Product and Type has no automated production onboarding yet.",
     "renewal_already_attempted": ("The production renewal edit of this CO already reached Confirm: check the tenant in BackOffice. "
                                   "It is never repeated automatically."),
     "salesforce_not_fresh": "The Salesforce data is not fresh: refresh the page.",
@@ -149,7 +149,11 @@ GATE_TEXT = {
     "ids_write_already_recorded": "An ID write is already recorded for this CO and is not repeated.",
     "already_complete": "The IDs and the stage are already in Salesforce.",
     "record_write_failed": "The write result could not be recorded: check the CO in Salesforce; further writes stay blocked.",
-    "route_not_case3_new": "This CO is not a Surface & Credential Exposure (Case 3) New onboarding.",
+    "route_not_case3_new": "This CO is not a Surface & Credential Exposure (Case 3) or Surface-only New onboarding, or it left the "
+                           "route its tenant was created on.",
+    "route_not_surface_new": "This CO is no longer a Surface-only New onboarding, the route its tenant was created on.",
+    "duplicate_check_too_many_domains": "The CO lists more domains than one live duplicate check can search. Nothing was opened or "
+                                        "created: onboard it by hand.",
     "co_row_unreadable": "The CO row could not be read completely: nothing is written.",
     "revision_changed": "The CO changed in Salesforce since it was read: review the page again.",
     "write_blocked": "The Salesforce write could not be prepared: nothing was sent.",
@@ -158,7 +162,8 @@ GATE_TEXT = {
                                     "activation box and start again."),
     "ce_subscription_ambiguous": "The Pentera Core Plus subscription rows disagree. Nothing was opened or created; check DealHub.",
     "timing_window_not_met": ("The licence starts more than 2 days from now. Nothing was opened or created. For a CSM "
-                              "early-activation request, tick the early activation box and start again."),
+                              "early-activation request, tick the early activation box and start again (CE-only and Case 3; a "
+                              "Surface-only CO waits for its window)."),
     "early_activation_not_allowed": "Early activation is only for CE-only and Surface & Credential Exposure (Case 3) New onboardings.",
     "approval_not_issued": "The approval could not be recorded. Nothing was started.",
 }
@@ -362,7 +367,8 @@ class Inputs:
     row_fresh: bool
     launching: bool = False
     tenant_names_path: Path | None = None  # the confirmed short tenant names (docs/60); None = none confirmed
-    case3_tenant_name: str | None = None   # Case 3 only: the exact tenant name the create would type (confirmed), else None
+    # Case 3 and Surface-only (NAME_BOUND_ROUTES): the exact tenant name the create would type (confirmed), else None
+    case3_tenant_name: str | None = None
     # Owner request 2026-10-30: the early-activation box is only for a CO whose Start-minus-2-days window is NOT open yet.
     # False only when the page knows the window is already open; a closed or undetermined window still offers it.
     early_offer: bool = True
@@ -415,7 +421,7 @@ def _clone_fresh(clone: Mapping[str, Any] | None) -> bool:
 
 
 def _row_route(row: Mapping[str, Any] | None) -> str | None:
-    """The approvable route of a CO row (CE-only New, Case 3 New or the Surface renewal), else None."""
+    """The approvable route of a CO row (CE-only New, Case 3 New, Surface-only New or the Surface renewal), else None."""
     if not isinstance(row, Mapping):
         return None
     pair = (row.get("Onboarding_Product__c"), row.get("Onboarding_Type__c"))
@@ -423,22 +429,24 @@ def _row_route(row: Mapping[str, Any] | None) -> str | None:
         return production_approval.ALLOWED_ROUTE
     if pair == (case3_ids.CASE3_PRODUCT, case3_ids.CASE3_TYPE):
         return production_approval.CASE3_ROUTE
+    if case3_ids.ROUTE_PAIRS[case3_ids.SURFACE_NEW_ROUTE] == pair:  # owner request 2026-12-30 (CO-0920)
+        return production_approval.SURFACE_NEW_ROUTE
     if case3_ids.ROUTE_PAIRS.get(case3_ids.SURFACE_RENEWAL_ROUTE) == pair:
         return production_approval.SURFACE_RENEWAL_ROUTE
     return None
 
 
 def _create_binding(reference: str, revision: str, approval_ref: str, ctx: Mapping[str, Any]) -> str:
-    """The one-time create token binding; a Case 3 token is also bound to the exact tenant name."""
+    """The one-time create token binding; a Case 3 or Surface-only token is also bound to the exact tenant name."""
     parts = [reference, revision, approval_ref, "create"]
-    if ctx.get("route") == production_approval.CASE3_ROUTE:
+    if ctx.get("route") in production_approval.NAME_BOUND_ROUTES:
         parts.append(str(ctx.get("tenant_name")))
     return _binding(*parts)
 
 
 def gate(inputs: Inputs) -> tuple[str | None, dict[str, Any]]:
     """(first refusal code or None, context). Context: ``approval`` (the record), ``status`` (co_status), ``env``, ``route``
-    (CE-only or Case 3) and ``tenant_name`` (Case 3 only)."""
+    (``_row_route``) and ``tenant_name`` (``NAME_BOUND_ROUTES`` only)."""
     ctx: dict[str, Any] = {"approval": None, "status": None, "env": None, "route": None, "tenant_name": None}
     lock = build_lock(inputs.vm)
     if lock is not None:
@@ -470,9 +478,9 @@ def gate(inputs: Inputs) -> tuple[str | None, dict[str, Any]]:
     if route is None:
         return "route_not_ce_only_new", ctx
     ctx["route"] = route
-    case3 = route == production_approval.CASE3_ROUTE
+    name_bound = route in production_approval.NAME_BOUND_ROUTES  # Case 3 and Surface-only
     name_args: dict[str, Any] = {}
-    if case3:
+    if name_bound:
         name = inputs.case3_tenant_name
         if not production_approval.valid_tenant_name(name):
             return "tenant_name_not_confirmed", ctx
@@ -482,43 +490,51 @@ def gate(inputs: Inputs) -> tuple[str | None, dict[str, Any]]:
                                         inputs.now, **name_args)
     if problem is not None:
         return problem, ctx
+    return _facts_problem(inputs, route, ctx), ctx
+
+
+def _facts_problem(inputs: Inputs, route: str, ctx: dict[str, Any]) -> str | None:
+    """The gates that do not depend on the approval record: fresh Salesforce data and session, empty IDs, no duplicate, no earlier
+    attempt, no running launch. ``gate`` ends with them; the one-click flow also runs them BEFORE it records an approval (review
+    2026-12-30: a CO refused as a duplicate kept a live approval, which blocked every other CO for up to 7 days)."""
+    name_bound = route in production_approval.NAME_BOUND_ROUTES
     if inputs.row_fresh is not True:
-        return "salesforce_not_fresh", ctx
+        return "salesforce_not_fresh"
     if inputs.sf_ready is not True:
-        return "salesforce_session_not_ready", ctx
+        return "salesforce_session_not_ready"
     if route == production_approval.SURFACE_RENEWAL_ROUTE:
         # An existing tenant: no empty-ID or clone duplicate gate (the run finds the ONE row by name and domain). One edit per CO.
         from . import surface_renewal_followup  # lazy: it imports case3_followup, which imports this module
         if surface_renewal_followup.edit_attempted(inputs.records_parent, inputs.reference):
-            return "renewal_already_attempted", ctx
+            return "renewal_already_attempted"
         if inputs.launching is True or LAUNCHES.busy():
-            return "launch_in_progress", ctx
-        return None, ctx
+            return "launch_in_progress"
+        return None
     if "Account_UUID__c" not in inputs.row or str(inputs.row.get("Account_UUID__c") or "").strip():
-        return "salesforce_prior_uuid_present", ctx
-    if case3 and ("Surface_Account_ID__c" not in inputs.row or str(inputs.row.get("Surface_Account_ID__c") or "").strip()):
-        return "surface_account_id_present", ctx
+        return "salesforce_prior_uuid_present"
+    if name_bound and ("Surface_Account_ID__c" not in inputs.row or str(inputs.row.get("Surface_Account_ID__c") or "").strip()):
+        return "surface_account_id_present"
     if not _clone_fresh(inputs.clone):
-        return "clone_stale", ctx
+        return "clone_stale"
     if inputs.match is not None:
         code = production_views.production_check(inputs.match)["code"]
         if code in DUPLICATE_CODES:
-            return "duplicate_in_production", ctx
+            return "duplicate_in_production"
         if code not in ("clear", "duplicate_inactive"):
-            return "duplicate_check_unavailable", ctx
+            return "duplicate_check_unavailable"
     try:
         history = load_co_records(inputs.records_parent, inputs.reference)
     except Exception:
-        return "records_unreadable", ctx
+        return "records_unreadable"
     status = co_status(history)
     ctx["status"] = status
     # No dry-run gate (owner decision 2026-10-23: the dry run is not part of a CO's onboarding; the one-CO approval, the
     # fresh Salesforce read and the readback after the create are the gates).
     if status["blocking"]:
-        return "prior_attempt_needs_review", ctx
+        return "prior_attempt_needs_review"
     if inputs.launching is True or LAUNCHES.busy():
-        return "launch_in_progress", ctx
-    return None, ctx
+        return "launch_in_progress"
+    return None
 
 
 def page_state(inputs: Inputs) -> dict[str, Any]:
@@ -555,12 +571,16 @@ def _chip(css: str, text: str) -> str:
 
 CASE3_VERIFIED_NOTE = ("The tenant exists and the readback matches the contract (Case 3). The Account ID and Account UUID are "
                        "written to Salesforce only by your review and confirmation on this page (or already entered by hand).")
+SURFACE_NEW_VERIFIED_NOTE = ("The tenant exists and the readback matches the contract (Surface-only). The Surface Account ID is written "
+                             "to Salesforce after the create, or by your review and confirmation on this page.")
 
 
 def _status_html(code: str, route: object = None) -> str:
     css, label, note = STATUS_TEXT[code]
     if code == CREATED_VERIFIED and route == production_approval.CASE3_ROUTE:
         note = CASE3_VERIFIED_NOTE  # the CE-only text tells to write the UUID, which is not this route's next step
+    if code == CREATED_VERIFIED and route == production_approval.SURFACE_NEW_ROUTE:
+        note = SURFACE_NEW_VERIFIED_NOTE
     return ("<div class='card-head'><h2 id='co-create-title' class='pill'>Production create</h2>" + _chip(css, label)
             + "</div><p class='note'>" + escape(note) + "</p>")
 
@@ -636,7 +656,7 @@ def create_card_html(inputs: Inputs, uuid_write_state: str | None = None) -> str
     if status is not None and status["code"] in STATUS_TEXT and status["code"] != DRY_RUN_PASSED:
         status_html = _status_html(status["code"], status.get("route"))
     summary = onboarded_summary(inputs.records_parent, reference) if status is not None and status["code"] == CREATED_VERIFIED else None
-    if summary is not None and summary["label"] != "Created: UUID not written":
+    if summary is not None and summary["label"] not in (UUID_NOT_WRITTEN, SURFACE_ID_NOT_WRITTEN):
         status_html = ("<div class='card-head'><h2 id='co-create-title' class='pill'>Production create</h2>"
                        + _chip(summary["css"], summary["label"]) + "</div><p class='note'>Created and verified in BackOffice. "
                        + escape(summary["text"]) + ".</p>")
@@ -656,6 +676,10 @@ def create_card_html(inputs: Inputs, uuid_write_state: str | None = None) -> str
             route_note = ("<p class='note'>Route: Surface &amp; Credential Exposure (Case 3). The tenant is created with the name "
                           "<code>" + escape(str(ctx.get("tenant_name"))) + "</code>, the one this approval is bound to. After a verified "
                           "create nothing is written to Salesforce until you review and confirm it on this page.</p>")
+        elif ctx.get("route") == production_approval.SURFACE_NEW_ROUTE:
+            route_note = ("<p class='note'>Route: Surface-only New (no Credential Exposure). The tenant is created with the name <code>"
+                          + escape(str(ctx.get("tenant_name"))) + "</code>, the one this approval is bound to. After a verified create "
+                          "the Surface Account ID is written to Salesforce and the stage moves to Account Scanning.</p>")
         return ("<section class='card' aria-labelledby='co-create-title'><div class='card-head'>"
                 "<h2 id='co-create-title' class='pill'>Create in production</h2>" + _chip("chip-warn", "Production")
                 + "</div>" + route_note + _onboard_form(reference, token, False,
@@ -669,13 +693,17 @@ def create_card_html(inputs: Inputs, uuid_write_state: str | None = None) -> str
                 "<h2 id='co-create-title' class='pill'>Onboard in production</h2>" + _chip("chip-warn", "Production")
                 + "</div>" + _onboard_form(reference, token, True, _early_state(_row_route(inputs.row), None, inputs.early_offer),
                                            route=_row_route(inputs.row)) + "</section>")
-    if status is not None and status["code"] == CREATED_VERIFIED and _row_route(inputs.row) == production_approval.CASE3_ROUTE:
+    if (status is not None and status["code"] == CREATED_VERIFIED
+            and _row_route(inputs.row) in production_approval.NAME_BOUND_ROUTES):
         from . import case3_followup  # lazy: case3_followup imports this module
+        route = _row_route(inputs.row)
+        label = "Surface-only" if route == production_approval.SURFACE_NEW_ROUTE else "Case 3"
+        ids = "Surface Account ID" if route == production_approval.SURFACE_NEW_ROUTE else "Account ID and Account UUID"
         return ("<section class='card' aria-labelledby='co-create-title'><div class='card-head'>"
                 "<h2 id='co-create-title' class='pill'>Production create</h2>" + _chip("chip-ok", "Created and verified")
-                + "</div><p class='note'>The tenant exists and the readback matches the contract (Case 3). Next: review and "
-                  "confirm the Salesforce write of the Account ID and Account UUID, then the stage move to Account Scanning."
-                  "</p>" + case3_followup.followup_card_html(inputs.records_parent, reference) + "</section>")
+                + "</div><p class='note'>The tenant exists and the readback matches the contract (" + label + "). Next: review and "
+                  "confirm the Salesforce write of the " + ids + ", then the stage move to Account Scanning."
+                  "</p>" + case3_followup.followup_card_html(inputs.records_parent, reference, route) + "</section>")
     if status is not None and status["code"] == CREATED_VERIFIED:
         if uuid_write_state == "written_verified":
             status_html = ("<div class='card-head'><h2 id='co-create-title' class='pill'>Production create</h2>"
@@ -838,7 +866,12 @@ def handle_create_post(values: Mapping[str, Any], inputs: Inputs, launch: Callab
         if not TOKENS.consume("create", reference, _binding(reference, revision, "no-approval", "create"), token):
             return "confirmation_invalid"
         route = _row_route(inputs.row)
-        if route is None or not issue(reference, revision, route, **early_args):
+        if route is None:
+            return "approval_not_issued"
+        problem = _facts_problem(inputs, route, {})
+        if problem is not None:
+            return problem  # nothing is recorded for a CO the gates refuse anyway
+        if not issue(reference, revision, route, **early_args):
             return "approval_not_issued"
         reason, ctx = gate(inputs)
         if reason is not None:
@@ -870,10 +903,9 @@ def handle_create_post(values: Mapping[str, Any], inputs: Inputs, launch: Callab
             production_launch_ticket.mint(root, reference, revision, approval["approval_ref"], str(inputs.operator), inputs.now)
         except (OSError, ValueError, production_launch_ticket.TicketRootError):
             return None
-        # CE-only keeps its three-argument call; a Case 3 or Surface renewal launch also names the route (the runner needs it).
-        handle = (launch(reference, revision, ctx["env"], route=ctx["route"])
-                  if ctx.get("route") in (production_approval.CASE3_ROUTE, production_approval.SURFACE_RENEWAL_ROUTE)
-                  else launch(reference, revision, ctx["env"]))
+        # CE-only keeps its three-argument call; every other launch also names its route (the runner needs it).
+        handle = (launch(reference, revision, ctx["env"]) if ctx.get("route") == production_approval.ALLOWED_ROUTE
+                  else launch(reference, revision, ctx["env"], route=ctx["route"]))
         if handle is None:
             production_launch_ticket.discard(root, reference)  # a failed launch leaves no usable ticket
         return handle
@@ -1308,6 +1340,9 @@ SCAN_WORDS = {"finished": "finished", "finished_with_errors": "finished with err
               "clone_row_unavailable": "this tenant is not in the clone yet (it is a twice-daily copy)"}
 
 
+UUID_NOT_WRITTEN, SURFACE_ID_NOT_WRITTEN = "Created: UUID not written", "Created: Surface ID not written"
+
+
 def onboarded_summary(parent: Path, co: str, clone_payload: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
     """What this dashboard recorded for a CO it created, or None when there is no verified create.
 
@@ -1329,22 +1364,27 @@ def onboarded_summary(parent: Path, co: str, clone_payload: Mapping[str, Any] | 
 
     case3_ids = case3_followup._last(parent, co, "ids")
     case3_stage = case3_followup.last_stage(parent, co)
+    surface_new = status.get("route") == production_approval.SURFACE_NEW_ROUTE  # its only Salesforce ID is the Surface Account ID
     if last_uuid_write(parent, co) != "written_verified" and case3_ids not in ("written_verified", "already_present"):
-        return {"label": "Created: UUID not written", "css": "chip-warn", "stage": None, "scan": None,
+        if surface_new:
+            return {"label": SURFACE_ID_NOT_WRITTEN, "css": "chip-warn", "stage": None, "scan": None,
+                    "text": "Created and verified in BackOffice; the Surface Account ID is not written to Salesforce yet."}
+        return {"label": UUID_NOT_WRITTEN, "css": "chip-warn", "stage": None, "scan": None,
                 "text": "Created and verified in BackOffice; the Account UUID is not written to Salesforce yet."}
     last = last_stage_write(parent, co)
     stage = last_verified_stage(parent, co)  # owner 2026-11-05 (CO-0839): a later unconfirmed move must not hide this one
     unconfirmed = last[0] if last is not None and last[1] != "written_verified" and last[0] and last[0] != stage else None
     if case3_stage is not None:  # a CO is either CE-only (stage log) or Case 3 (follow-up log), never both
         stage = case3_stage
-    parts = ["Account ID and UUID written and read back" if case3_ids in ("written_verified", "already_present")
+    parts = ["Surface Account ID written and read back" if surface_new
+             else "Account ID and UUID written and read back" if case3_ids in ("written_verified", "already_present")
              else "Account UUID written and read back"]
     if stage:
         parts.append("Salesforce stage " + stage)
     if unconfirmed and case3_stage is None:
         parts.append("the move to " + unconfirmed + " was sent but not read back (the Status column shows Salesforce's stage)")
     scan = None
-    if stage != "Onboarding Completed" and clone_payload is not None:
+    if stage != "Onboarding Completed" and clone_payload is not None and not surface_new:  # Surface-only has no CE scan
         uuid = salesforce_uuid_writeback.normalise_uuid(status.get("uuid"))
         created = _created_ms(history)
         v2 = ce_clone_scan.clone_v2_for_uuid(clone_payload, uuid) if uuid and created is not None else None
@@ -1473,7 +1513,7 @@ def scan_check_problem(parent: Path, co: str) -> str | None:
         return "records_unreadable"
     if co_status(history)["code"] != CREATED_VERIFIED:
         return "no_verified_create"
-    if any(r.get("route") == case3_ids.CASE3_ROUTE and r.get("outcome") == production_create.OUTCOME_VERIFIED
+    if any(r.get("route") in production_approval.NAME_BOUND_ROUTES and r.get("outcome") == production_create.OUTCOME_VERIFIED
            for r in active_history(history)):
         return "case3_scan_manual"  # 2026-11-02 (CO-0757): the card said "UUID not written" although the Case 3 IDs were
     if last_uuid_write(parent, co) != "written_verified":

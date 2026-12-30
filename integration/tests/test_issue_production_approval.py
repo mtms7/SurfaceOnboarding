@@ -124,7 +124,7 @@ class IssueToolTests(unittest.TestCase):
             ("co_not_found", None),
             ("co_not_found", {**GOOD_ROW, "Name": "CO-0001"}),
             ("source_unreadable", RuntimeError("boom")),
-            ("route_not_ce_only", {**GOOD_ROW, "Onboarding_Product__c": "Surface"}),
+            ("main_domain_missing", {**GOOD_ROW, "Onboarding_Product__c": "Surface"}),  # a route since 2026-12-30: needs one
             ("route_not_ce_only", {**GOOD_ROW, "Onboarding_Type__c": "Renewal"}),
             ("approval_status_not_approved", {**GOOD_ROW, "Onboarding_Approval_Status__c": "Pending"}),
             # CE-only may hold several valid email domains (owner 2026-11-03, CO-0814); any invalid one refuses.

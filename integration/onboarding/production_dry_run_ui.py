@@ -97,7 +97,7 @@ def gate(inputs: create_ui.Inputs) -> tuple[str | None, dict[str, Any]]:
     if not isinstance(inputs.row, Mapping) or not create_ui.CO_PATTERN.fullmatch(inputs.reference):
         return "salesforce_not_fresh", ctx
     route = create_ui._row_route(inputs.row)  # CE-only New or Case 3 New
-    if route is None:
+    if route not in DRY_RUN_ROUTES:
         return "route_not_case3", ctx
     ctx["route"] = route
     listing = production_views.list_approvals(inputs.approvals_path, inputs.now)
@@ -255,7 +255,7 @@ def _head(chip: str) -> str:
 def card_html(inputs: create_ui.Inputs, run: Mapping[str, Any] | None = None) -> str:
     """The dry-run section of a Case 3 CO page; "" for any other CO and on the VM. ``run`` (a run this dashboard started):
     ``{"since", "running", "events"}``. A control exists only when the dry-run constant is True AND every gate passes."""
-    if inputs.vm is True or create_ui._row_route(inputs.row) is None:
+    if inputs.vm is True or create_ui._row_route(inputs.row) not in DRY_RUN_ROUTES:  # Surface-only and renewals have no dry run
         return ""
     reference = inputs.reference
     lock = build_lock(inputs.vm)

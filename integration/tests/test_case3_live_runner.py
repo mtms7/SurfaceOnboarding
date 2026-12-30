@@ -300,7 +300,7 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(create.call_args.kwargs["route"], CASE3)
 
     def test_any_other_route_is_refused(self):
-        for route in ("case_1_new_surface_only", "case_4_renew_surface_new_ce"):
+        for route in ("case_6_renew_both", "case_4_renew_surface_new_ce"):  # case_1 is a create route since 2026-12-30
             code, create = self.run_main("--production-create", "--co", "CO-0802", "--revision", REV, "--owner-go", "--route", route)
             self.assertNotEqual(code, 0)
             create.assert_not_called()
