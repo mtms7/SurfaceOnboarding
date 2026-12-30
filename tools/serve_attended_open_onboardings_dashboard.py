@@ -17,6 +17,7 @@ import functools
 import hmac
 import importlib.util
 from collections.abc import Mapping
+from contextlib import nullcontext
 from typing import Any
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
@@ -46,6 +47,7 @@ from integration.onboarding import production_approval
 from integration.onboarding import production_views
 from integration.onboarding import release_identity
 from integration.onboarding import production_create_ui as create_ui
+from integration.onboarding import read_ahead
 from integration.onboarding import remote_run_status
 from integration.onboarding import remote_start
 from integration.onboarding import case3_followup
@@ -398,8 +400,10 @@ def start_attended_salesforce_login() -> bool:
 _readiness_lock = Lock()
 _readiness: dict[str, SessionStatus] = {"salesforce": readiness.NOT_SIGNED_IN, "leonardo": readiness.NOT_SIGNED_IN}
 _leonardo_worker: Thread | None = None
-SALESFORCE_PROBE_TIMEOUT_SECONDS = 20
+# One CLI start takes 7 to 17 s, and at times 34 to 39 s although Salesforce answers at once (measured 2026-12-30).
+SALESFORCE_PROBE_TIMEOUT_SECONDS = 60
 SALESFORCE_ORG_QUERY = "SELECT Id FROM Organization LIMIT 1"
+ORG_READ_ARGS = ["data", "query", "--query", SALESFORCE_ORG_QUERY, "--json"]
 
 
 def readiness_now() -> datetime:
@@ -432,13 +436,17 @@ def any_run_in_progress() -> bool:
         return True
 
 
+def _org_probe_process() -> subprocess.CompletedProcess[str]:
+    return subprocess.run([salesforce_cli_command(), "data", "query", "--query", SALESFORCE_ORG_QUERY, "--json",
+                           "--target-org", salesforce_target_org()], capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=SALESFORCE_PROBE_TIMEOUT_SECONDS, check=False)
+
+
 def probe_salesforce_readiness() -> SessionStatus:
     """Read-only: the pinned org's Id must equal SURFACE_SF_EXPECTED_ORG_ID."""
     now = readiness_now()
     try:
-        done = subprocess.run([salesforce_cli_command(), "data", "query", "--query", SALESFORCE_ORG_QUERY, "--json",
-                               "--target-org", salesforce_target_org()], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=SALESFORCE_PROBE_TIMEOUT_SECONDS, check=False)
+        done = read_ahead.get("org_probe", _org_probe_process)
     except subprocess.TimeoutExpired:
         status = readiness.classify_salesforce_probe(None, None, None, now, timed_out=True)
     except OSError:
@@ -466,7 +474,7 @@ def salesforce_data_user_status(status: SessionStatus, now: datetime) -> Session
     expected = os.environ.get("SURFACE_SF_EXPECTED_DATA_USER", "").strip().casefold()
     if not expected or status.state is not SessionState.READY:
         return status
-    info = salesforce_userinfo()
+    info = read_ahead.get("userinfo", salesforce_userinfo)
     if not isinstance(info, dict):
         return SessionStatus(SessionState.BLOCKED, "salesforce_user_unverified", now)
     names = {str(info.get(key) or "").strip().casefold() for key in ("email", "preferred_username")}
@@ -2127,13 +2135,18 @@ def record_timing(kind: str, label: str, started: float, ok: bool) -> None:
 
 
 def sf_json(args: list[str], label: str | None = None) -> object:
+    """One read-only CLI read: made now, or begun moments ago by this same start (``read_ahead``)."""
+    return read_ahead.get(("sf_json", tuple(args)), lambda: _sf_json_now(args, label))
+
+
+def _sf_json_now(args: list[str], label: str | None = None) -> object:
     started = monotonic()
     ok = False
     try:
         # Decode CLI output as UTF-8 (the --json contract) rather than the
         # locale code page; cp1252 cannot decode UTF-8 continuation bytes and
         # would otherwise leave done.stdout as None and crash the handler.
-        done = subprocess.run([salesforce_cli_command(), *args, "--target-org", salesforce_target_org()], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=35, check=False)
+        done = subprocess.run([salesforce_cli_command(), *args, "--target-org", salesforce_target_org()], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=SALESFORCE_PROBE_TIMEOUT_SECONDS, check=False)
         if done.returncode or done.stdout is None or len(done.stdout.encode()) > 512 * 1024:
             raise ReadUnavailable()
         result = json.loads(done.stdout)
@@ -2567,20 +2580,33 @@ def queue_rows() -> list[dict[str, str | None]]:
     return rows
 
 
+# Salesforce returns 25 rows of a list view unless a limit is given, and still answers done=true (measured 2026-12-30: limit=5 gave 5 of
+# 23 rows with done=true). 2000 is the most it allows; a list that long is treated as cut off.
+QUEUE_LIST_LIMIT = 2000
+
+
+def _open_onboardings_results(view_id: str) -> Any:
+    return sf_json(["api", "request", "rest", f"/services/data/v67.0/sobjects/Customer_Onboarding__c/listviews/{view_id}/results"
+                                              f"?limit={QUEUE_LIST_LIMIT}", "--method", "GET"])
+
+
 @_display_cached
 def queue_source_rows() -> list[dict[str, str | None]]:
+    """Every open onboarding of the Open_Onboardings view, or ReadUnavailable: never a part of the list."""
     if vm_mode():
         return snapshot_queue_rows()
     try:
         view_id = open_onboardings_view_id()
         try:
-            result = sf_json(["api", "request", "rest", f"/services/data/v67.0/sobjects/Customer_Onboarding__c/listviews/{view_id}/results", "--method", "GET"])
+            result = _open_onboardings_results(view_id)
         except ReadUnavailable:
             if not _VIEW_ID_PERSIST["loaded_from_disk"]:
                 raise
             forget_open_onboardings_view_id()  # a kept id that no longer works: look it up again, once
             view_id = open_onboardings_view_id()
-            result = sf_json(["api", "request", "rest", f"/services/data/v67.0/sobjects/Customer_Onboarding__c/listviews/{view_id}/results", "--method", "GET"])
+            result = _open_onboardings_results(view_id)
+        if len(result["records"]) >= QUEUE_LIST_LIMIT or result.get("done") is False:
+            raise ReadUnavailable()
         rows: list[dict[str, str | None]] = []
         for record in result["records"]:  # type: ignore[index]
             values = {column["fieldNameOrPath"]: column["value"] for column in record["columns"]}
@@ -2866,13 +2892,17 @@ def cached_closed_history(*, now: float | None = None) -> ClosedHistory | None:
         return cached
 
 
+def _detail_args(reference: str) -> list[str]:
+    return ["data", "query", "--query", "SELECT " + ", ".join(DETAIL_FIELDS)
+            + f" FROM Customer_Onboarding__c WHERE Name = '{reference}' LIMIT 2", "--json"]
+
+
 @_display_cached
 def detail_row(reference: str) -> dict[str, str | None]:
     if not REFERENCE.fullmatch(reference): raise ReadUnavailable()
     if vm_mode():
         return snapshot_detail_row(reference)
-    query = "SELECT " + ", ".join(DETAIL_FIELDS) + f" FROM Customer_Onboarding__c WHERE Name = '{reference}' LIMIT 2"
-    response = sf_json(["data", "query", "--query", query, "--json"])
+    response = sf_json(_detail_args(reference))
     try:
         records = response["result"]["records"]  # type: ignore[index]
         if response["status"] != 0 or not isinstance(records, list) or len(records) != 1: raise ReadUnavailable()
@@ -5776,6 +5806,11 @@ DEV_NAV_LINKS = (("/dev", "Onboardings", "onboardings"), ("/dev/onboarded", "Onb
 ENV_BY_ACTIVE = {"prod_onboarding": "prod", "prod_tenants": "prod", "history": "prod", "prod_approvals": "prod",
                  "prod": "prod", "prod_matches": "prod",
                  "onboardings": "dev", "dev_onboarded": "dev", "inventory": "dev"}
+def _env_pill(env: str) -> str:
+    """The badge of an area. On the VM with its button on, production is not "read-only": onboardings start there (2026-12-30)."""
+    return "PRODUCTION" if env == "prod" and vm_mode() and vm_remote_start_enabled() else ENV_PILLS[env]
+
+
 ENV_PILLS = {"dev": "DEV · Leonardo", "prod": "PRODUCTION · read-only", "tools": "TOOLS"}
 
 
@@ -5854,7 +5889,7 @@ def _app_shell(title: str, main_html: str, refresh: str = "", active: str = "", 
                                                                    else "Attended · localhost only") + "</div>") + _release_html()
         + "</aside>"
         "<main" + (" class='wide'" if wide else "") + "><div class='envrow'><span class='envpill " + env + "'>"
-        + escape(ENV_PILLS[env]) + "</span></div>" + (snapshot_banner() + vm_strip_actions(main_html) if vm_mode() else main_html)
+        + escape(_env_pill(env)) + "</span></div>" + (snapshot_banner() + vm_strip_actions(main_html) if vm_mode() else main_html)
         + "</main></div></body></html>"
     )
 
@@ -8038,7 +8073,9 @@ def _case3_guide(guide: dict[str, Any], reference: str, *, case3: bool = True, r
     # A recorded production duplicate stays on the page of a Surface-only CO (as before 2026-12-30); the Case 3 page never showed it.
     recorded = guide.get("recorded_duplicates") if route == SURFACE_ENGINE else None
     return {**guide, "verdict": "info", "checks": [], "rows": [], "after": [], "recorded_duplicates": recorded,
-            "headline": _GUIDE_ROUTE_WORDS[route] + ": the values to enter and the steps are on the review page.",
+            "headline": _GUIDE_ROUTE_WORDS[route] + (": the run enters every value itself. The review page shows them."
+                                                     if vm_mode() and vm_remote_start_enabled() else
+                                                     ": the values to enter and the steps are on the review page."),
             "review_href": "/onboard/" + reference}
 
 
@@ -8058,7 +8095,9 @@ def _production_guide_html(guide: dict[str, Any], match: dict[str, Any]) -> str:
                  "<ul class='checks'>" + "".join(
                      _check_item(item["label"], escape(item["detail"]), _chip(*SHEET_CHECK_CHIPS[item["status"]]))
                      for item in guide["checks"]) + "</ul></section>")
-    if not guide["checks"]:  # no strip (not CE-only, or no guide): the clone match stays visible as ONE short line
+    if not guide["checks"] and guide["verdict"] == "onboarded" and match["status"] in ("not_in_production", "uuid_not_in_clone"):
+        strip = "<p class='note'>The tenant is not in the production copy yet: the copy is made once a day.</p>"
+    elif not guide["checks"]:  # no strip (not CE-only, or no guide): the clone match stays visible as ONE short line
         strip = ("<p class='note'>Production match: " + _match_chip(match["status"])
                  + (" " + escape(str(match["reason"])) if match.get("reason") else "") + "</p>")
     table = after = ""
@@ -8143,6 +8182,17 @@ def page_detail_production(reference: str, row: dict[str, str | None], match: di
         except Exception:  # noqa: BLE001 - the stage line is optional
             detail = None
         production_views.apply_own_onboarding(guide, own + (" " + detail + "." if detail else ""))
+    elif route_for(row) in SURFACE_ROUTES and (_onboarded_record(reference) or {}).get("css") == "chip-ok":
+        # Case 3 and Surface-only carry no "own onboarding" headline of their own: "the values to enter" is over for them as well.
+        production_views.apply_own_onboarding(guide, "Onboarded in production by this dashboard: tenant created and verified.")
+        guide.pop("review_href", None)
+        own = guide["headline"]
+    onboarded = _vm_onboarded(reference, row)
+    if own or onboarded:
+        guide["closing"] = "Nothing is left to start for this CO."
+    if onboarded and guide["verdict"] not in ("onboarded", "onboarded_review"):  # the records copy is still on its way
+        production_views.apply_own_onboarding(guide, "Onboarded in production.")
+        guide.pop("review_href", None)
     remote = _remote_start_html(reference, row) if vm_mode() else ""
     remote_chip = ""
     run_html = _remote_run_html(reference) if vm_mode() else ""
@@ -8164,6 +8214,8 @@ def page_detail_production(reference: str, row: dict[str, str | None], match: di
     remote_card = ("<section class='card' aria-labelledby='co-remote-title'><div class='card-head'><h2 id='co-remote-title' "
                    "class='pill'>Onboard in production</h2>" + remote_chip + "</div>"
                    + remote + "</section>") if remote else ""
+    if onboarded:
+        remote_card = _vm_onboarded_card(reference, row)
     main_html = ("<a class='crumb' href='" + escape(_QUEUE_BACK.get()) + "'>&larr; Onboarding</a>" + header + _ce_domains_head(row) + run_html + remote_card
                  + _production_create_html(reference, row)
                  + _production_guide_html(guide, match))
@@ -8264,6 +8316,8 @@ def _production_lock() -> tuple[bool, str | None]:
 
 
 def _lock_chip() -> str:
+    if vm_mode() and vm_remote_start_enabled():  # onboardings start from this server: "locked" would be wrong (owner report 2026-12-30)
+        return ""
     return "<span class='chip chip-warn'>Create locked</span>" if _production_lock()[0] else ""
 
 
@@ -8638,14 +8692,15 @@ def render_onboard_queue(flt: str = "", sort: str = "", direction: str = "", fil
                            else _chip(item["create"]["css"], item["create"]["label"]))
             if route_for(row) in SURFACE_ROUTES and item["create"]["code"] in production_views.CREATED_OUTCOMES:
                 try:  # owner request 2026-11-05 (CO-0841): what the run could not finish in BackOffice, on the queue too
-                    actions = case3_followup.action_items(production_records_parent(), ref)
+                    actions = [item for item in case3_followup.action_items(production_records_parent(), ref)
+                               if item != case3_followup.HOURS_ONLY_TEXT]  # a value nobody can read is no action: "not checked" below
                 except Exception:  # noqa: BLE001 - unreadable follow-up log: the CO page shows the details
                     actions = []
                 if actions:
                     create_cell += (_chip("chip-warn", "Action needed in BackOffice") + "<span class='sub'>"
                                     + escape(" ".join(actions)) + "</span>")
             if route_for(row) in (CE_ENGINE, CASE3_ENGINE, SURFACE_ENGINE) and item["create"]["code"] in production_views.CREATED_OUTCOMES:
-                create_cell += _audit_chip(ref)
+                create_cell += _audit_chip(ref, row.get("Onboarding_Stage__c"))
             onboarding = "<a class='co' href='" + escape(_with_back(_co_page_href(ref), back_view)) + "'>" + escape(ref) + "</a>"
         elif create_ui._row_route(row) == production_approval.SURFACE_RENEWAL_ROUTE:
             # Surface renewal (owner go 2026-11-03): no create, one Edit Account from the production CO page (the review page
@@ -8796,9 +8851,10 @@ def render_onboard_queue(flt: str = "", sort: str = "", direction: str = "", fil
     notes = ("<p class='note'>Subscription start dates could not be read from Salesforce, so the list is ordered by submission "
              "date and the 2-day window is not shown.</p>" if starts is None and rows else "")
     names = {ref_: row_.get("Account__r.Name") for ref_, row_ in ((str(r.get("Name")), r) for r in rows)}
+    stages = {str(r.get("Name")): r.get("Onboarding_Stage__c") for r in rows}
     page = ("<div class='page-head'><h1>Onboarding</h1>" + _lock_chip() + "</div>" + _clone_strip()
             + "<nav class='fbar' aria-label='Filter'><span class='fgroup'>" + chips + "</span></nav>"
-            + _recent_panel(names)  # owner 2026-11-10: closed by default, under the filter chips; one click shows the details
+            + _recent_panel(names, stages)  # owner 2026-11-10: closed by default, under the filter chips; one click shows the details
             + form + notes
             + "<p class='note'>Every open onboarding with its duplicate validation against the Production BackOffice clone only "
               "(Leonardo is not consulted). Approval is the 7-day create approval; the 4-hour summary approval is on the CO page. "
@@ -9169,7 +9225,7 @@ def _remote_run_html(reference: str) -> str:
                              "The onboarding PC stopped answering while it checked this CO. Look for an open BackOffice window there "
                              "before you start it again.")
         return note_card(("chip-warn", "Checking"), "Checking the CO before BackOffice opens",
-                         "Salesforce, the approval and the duplicate rules are checked again. This takes about a minute.",
+                         "Salesforce, the approval and the duplicate rules are checked again. This usually takes about a minute.",
                          "Next: the BackOffice window opens on the onboarding PC for your SSO and MFA. This page refreshes itself.")
     if state == "refused":
         code = run["code"]
@@ -9220,6 +9276,58 @@ def _remote_start_html(reference: str, row: Any) -> str:
             "<input type='hidden' name='reference' value='" + escape(reference) + "'>"
             "<button type='submit'>Onboard in production</button></form>"
             "<p class='note'>Every check runs again, then the BackOffice window opens for your SSO and MFA.</p>" + note)
+
+
+def _onboarded_record(reference: str) -> dict[str, Any] | None:
+    """``onboarded_summary`` of a CO with a verified create recorded here, else None (also when the records cannot be read)."""
+    try:
+        return create_ui.onboarded_summary(production_records_parent(), reference, _clone_payload_for_job())
+    except Exception:  # noqa: BLE001 - never "onboarded" from something unreadable
+        return None
+
+
+def _vm_onboarded(reference: str, row: Any) -> bool:
+    """On the VM with its button on: this CO is onboarded, so its pages show the result and nothing about starting a create.
+
+    Only with the evidence: the verified create and the Salesforce ID in the records or, until their hourly copy is here, a run that
+    ended with every step done. A create that was not confirmed, or whose ID is not in Salesforce yet, keeps its own reason."""
+    if not (vm_mode() and vm_remote_start_enabled()) or _remote_run_open(reference):
+        return False
+    if remote_start_problem(reference, row) not in ("already_created", "ids_present"):
+        return False
+    summary = _onboarded_record(reference)
+    return summary["css"] == "chip-ok" if summary is not None else (_remote_run(reference) or {}).get("state") == "done"
+
+
+def _after_create_items(reference: str, row: Any) -> list[str]:
+    """What still needs a hand in BackOffice after the create: from the records, or, until their hourly copy is here, from the live
+    status of the run (owner report 2026-12-30, CO-0920: the page said "Done" while the operator and the scan were not confirmed)."""
+    route = route_for(row) if isinstance(row, dict) else None
+    try:
+        parent = production_records_parent()
+        edit_result = case3_followup._last(parent, reference, "bo_edit")  # noqa: SLF001 - same package's log reader
+        if edit_result is not None:
+            return (case3_followup.action_items(parent, reference) if route in SURFACE_ROUTES
+                    else case3_followup.after_create_items(edit_result, None, route, case3_followup.clone_tenant(parent, reference)))
+    except Exception:  # noqa: BLE001 - no records here: the live words, if any
+        pass
+    words = dict((_remote_run(reference) or {}).get("after") or [])
+    return case3_followup.after_create_items(words.get("bo_edit"), words.get("scan_now"), route) if words else []
+
+
+def _vm_onboarded_card(reference: str, row: Any) -> str:
+    """The card of a CO that is onboarded: the recorded result and what is left to do by hand. No checklist, no lock, no control."""
+    summary = _onboarded_record(reference)
+    renewal = create_ui._row_route(row) == production_approval.SURFACE_RENEWAL_ROUTE  # noqa: SLF001 - nothing is created there
+    text = ("The licence of the existing tenant is extended and Salesforce is updated." if renewal else
+            str(summary["text"]) if summary is not None else
+            "The tenant is created and verified, and Salesforce is updated. The details follow with the next hourly copy.")
+    items = _after_create_items(reference, row)
+    todo = ("<h3 class='sub-h'>Still to do by hand in BackOffice</h3><ul class='blockers'>"
+            + "".join("<li>" + escape(item) + "</li>" for item in items) + "</ul>") if items else ""
+    return ("<section class='card' aria-labelledby='co-onboarded-title'><div class='card-head'><h2 id='co-onboarded-title' class='pill'>"
+            "Onboarded</h2>" + (_chip("chip-warn", "Check in BackOffice") if items else _chip("chip-ok", "Onboarded"))
+            + "</div><p class='lede'>" + escape(text) + "</p>" + todo + "</section>")
 
 
 CREATE_PHASE_CHIPS = {"ready": ("chip-ok", "Create ready"), "blocked": ("chip-warn", "Create blocked"),
@@ -9280,11 +9388,19 @@ def _co_ready_card(reference: str, row: dict[str, str | None] | None, *, match: 
     if (state.get("reason") == "approval_missing" and isinstance(row, dict) and row.get("Onboarding_Approval_Status__c") == "Approved"
             and all(item["status"] == "ready" for item in items)):
         phase, text = "ready", "Approved in Salesforce and every check passed: click Onboard in production."  # one-click flow
+    chip = CREATE_PHASE_CHIPS[phase]
+    if vm and vm_remote_start_enabled():  # the button is on this server: never "Create locked" beside it (owner report 2026-12-30)
+        chip = (("chip-ok", "Ready to onboard") if remote_html else ("chip-warn", "Run in progress") if run_open
+                else _REMOTE_START_CHIPS.get(problem or "not_the_owner", ("chip-warn", "Not available")))
+        rows = "".join(_check_item(item["label"], escape(item["detail"]), _chip(*production_views.CHECK_CHIPS[item["status"]]))
+                       for item in items if item["status"] != "locked")
+        text = "The onboarding PC runs every check again after the click." if remote_html else ""
     if phase_out is not None:  # the page header shows the same phase as this card (owner report 2026-11-05, CO-0839)
         phase_out["phase"] = phase
+        phase_out["chip"] = chip
     return ((_remote_run_html(reference) if vm else "")
             + "<section class='card onboard-card' aria-labelledby='co-ready-title'><div class='card-head'>"
-            "<h2 id='co-ready-title' class='pill'>Production readiness</h2>" + _chip(*CREATE_PHASE_CHIPS[phase])
+            "<h2 id='co-ready-title' class='pill'>Production readiness</h2>" + _chip(*chip)
             + "</div>" + where + "<ol class='checks'>" + rows + "</ol><p class='note'>" + escape(text) + "</p></section>")
 
 
@@ -9653,11 +9769,19 @@ def page_onboard_review(summary: dict[str, Any], extras: dict[str, Any], notice:
     ready = _co_ready_card(ref, row, match=check, domain_count=len(domains) if isinstance(domains, list) else None,
                            start_iso=str(plan.get("license_start") or ""), ce_route=summary["route"] == CE_ENGINE, state=state,
                            phase_out=shown)
-    head += _chip(*CREATE_PHASE_CHIPS[shown.get("phase", state["phase"])]) + "</div>"
+    create_html = _production_create_html(ref, row, state)
+    onboarded, working = _vm_onboarded(ref, row), vm_mode() and _remote_run_open(ref)
+    if onboarded or working:  # VM, owner report 2026-12-30 (CO-0920): the result or the status, never "Blocked" or "Locked" beside it
+        head = head.replace(_chip("chip-bad", "Blocked"), "").replace(_chip("chip-ok", "Checks clear"), "")
+        shown["chip"] = ("chip-ok", "Onboarded") if onboarded else ("chip-warn", "Run in progress")
+        ready = _remote_run_html(ref) + (_vm_onboarded_card(ref, row) if onboarded else "")
+        create_html = _audit_card(ref, (row or {}).get("Onboarding_Stage__c")) if onboarded else ""
+        blocked = ""
+    head += _chip(*(shown.get("chip") or CREATE_PHASE_CHIPS[shown.get("phase", state["phase"])])) + "</div>"
     sheet = _add_account_values_card(ref, row, summary["route"], match=check, start_iso=str(plan.get("license_start") or ""),
                                      country=country)
     main = (head + _ce_domains_head(row) + ("<p class='note'>" + escape(notes[notice]) + "</p>" if notice in notes else "")
-            + _production_create_html(ref, row, state) + ready + blocked
+            + create_html + ready + blocked
             + "<details class='card more'><summary>All details (Salesforce facts, checks, values, approvals, record)</summary>"
             + "<section class='card'><div class='card-head'><h2 class='pill'>Salesforce facts</h2></div>"
             + _kv_grid(facts, frozenset({"Source revision"})) + "</section>" + checks_card + sheet + approval_card + record_card
@@ -9914,6 +10038,7 @@ def _production_create_html(reference: str, row: dict[str, str | None] | None, s
         with _PRODUCTION_RUNS_LOCK:
             scanning = bool((PRODUCTION_SCAN_RUNS.get(reference) or {}).get("running"))
         parent = production_records_parent()
+        stage = (row or {}).get("Onboarding_Stage__c")
         scan_html = (create_ui.scan_card_html(parent, reference, running=scanning, auto=AUTO_SCAN_STATE.get(reference))
                      if create_ui.scan_check_problem(parent, reference) not in ("no_verified_create", "records_unreadable")
                      else "")
@@ -9928,15 +10053,15 @@ def _production_create_html(reference: str, row: dict[str, str | None] | None, s
                 inputs = _card_inputs(reference, row)
                 return create_ui.progress_card_html(progress) + create_ui.create_card_html(
                     inputs, create_ui.last_uuid_write(inputs.records_parent, reference))
-            return create_ui.progress_card_html(progress) + (scan_html + _audit_card(reference) + _primary_user_card(reference)
+            return create_ui.progress_card_html(progress) + (scan_html + _audit_card(reference, stage) + _primary_user_card(reference)
                                                              if progress["done"] else "")
         inputs = _card_inputs(reference, row)
         html = create_ui.create_card_html(inputs, create_ui.last_uuid_write(inputs.records_parent, reference)) + scan_html
         if html:  # the audit card only beside a create card (a locked build shows nothing here)
-            html += _audit_card(reference) + _primary_user_card(reference)
+            html += _audit_card(reference, stage) + _primary_user_card(reference)
     except Exception:  # noqa: BLE001 - fail closed: no control
         html = ""
-    if html or state is None:
+    if html or state is None or (vm_mode() and vm_remote_start_enabled()):  # the VM's own card says why, or carries the button
         return html
     return create_ui.locked_card_html(state)
 
@@ -10172,8 +10297,9 @@ def remote_start_problem(reference: str, row: Any) -> str | None:
         return "records_unavailable"
     if records["state"] == "unreadable":  # not received yet ("unavailable") is no reason to refuse: the PC holds the records
         return "records_unavailable"
-    if (records["by_co"].get(reference) or {}).get("outcome") in production_views.CREATED_OUTCOMES:
-        return "already_created"
+    outcome = (records["by_co"].get(reference) or {}).get("outcome")
+    if outcome in production_views.CREATED_OUTCOMES:  # refused either way; only a confirmed create is called one
+        return "already_created" if outcome == "readback_verified" else "prior_attempt_needs_review"
     if not renewal and create_ui.co_status(history)["blocking"]:
         return "prior_attempt_needs_review"
     if not renewal:  # what the PC would refuse for the same row, said before the click
@@ -10256,6 +10382,27 @@ def _owner_session_live(operator: str) -> bool:
         return any(now < session[0] and str(session[1]).casefold() == operator.casefold() for session in _dashboard_sessions.values())
 
 
+START_READS_TOGETHER = False  # the served dashboard sets it at its start; a test that posts the form must not begin real reads
+
+
+def _begin_start_reads(row: Mapping[str, Any]) -> None:
+    """Once the CO row is known: the reads of the duplicate check and of the approval's own org check, begun together."""
+    reference = str(row.get("Name") or "")
+    if not REFERENCE.fullmatch(reference):
+        return
+    attended_runner.begin_source_reads(route_for(row), reference, row.get("Account__c"))
+    query = attended_runner._identity_query(reference)  # noqa: SLF001 - the exact text the duplicate check asks for
+    read_ahead.start(("sf_records", query), lambda: attended_runner._sf_records(query))  # noqa: SLF001
+    read_ahead.start(("sf_json", tuple(ORG_READ_ARGS)), lambda: sf_json(ORG_READ_ARGS))
+
+
+def _start_remote_create_together(reference: str, operator: str, revision: str = "") -> str:
+    """``_start_remote_create`` with its independent Salesforce reads begun together (owner report 2026-12-30, CO-0920: BackOffice
+    opened 2 min 20 s after the click, almost all of it reads waiting for each other). The checks and queries are the same."""
+    with read_ahead.scope():
+        return _start_remote_create(reference, operator, revision)
+
+
 def _start_remote_create(reference: str, operator: str, revision: str = "") -> str:
     """PC side of a VM request: start the SAME guarded create the "Onboard in production" button starts, as the owner.
 
@@ -10272,12 +10419,18 @@ def _start_remote_create(reference: str, operator: str, revision: str = "") -> s
     identity = approval_identity(operator)
     if not identity or "@" not in identity:
         return "owner_not_recognised"
+    read_ahead.start(("sf_json", tuple(_detail_args(reference))), lambda: sf_json(_detail_args(reference)))
+    if not _salesforce_ready_for_create():
+        read_ahead.start("org_probe", _org_probe_process)
+        if os.environ.get("SURFACE_SF_EXPECTED_DATA_USER", "").strip():
+            read_ahead.start("userinfo", salesforce_userinfo)
     try:
         row = detail_row(reference)
     except ReadUnavailable:
         return "salesforce_unavailable"
     if not revision or str(row.get("LastModifiedDate") or "") != revision:
         return "revision_changed"  # the CO changed since the owner looked at it on the VM page
+    _begin_start_reads(row)
     # Owner report 2026-12-18 (CO-0906 refused salesforce_session_not_ready): readiness lives in memory, so after a dashboard
     # restart nobody pressed Sign in on this PC and the state stayed "not signed in" although the operator's Salesforce CLI login
     # works. A VM request now runs the SAME read-only org check the Sign in button runs (pinned org id, expected data user); any
@@ -10295,6 +10448,8 @@ def _start_remote_create(reference: str, operator: str, revision: str = "") -> s
         # Owner decision 2026-10-27 (docs/62 G9): a remote start never rides on an already-signed-in BackOffice session. The runner
         # child gets a brand-new temporary profile, so SSO and MFA are asked for every time. The button is unchanged.
         fresh = {**env, remote_start.FRESH_SIGNIN_ENV: "1"}
+        if isinstance(row.get("Account__c"), str):  # lets the runner begin its DealHub read early; it still uses its own CO read
+            fresh[attended_runner.READ_AHEAD_ACCOUNT_ENV] = row["Account__c"]
         return (_launch_production_create_followed(ref, rev, fresh, route=route) if route is not None
                 else _launch_production_create_followed(ref, rev, fresh))
 
@@ -10304,6 +10459,9 @@ def _start_remote_create(reference: str, operator: str, revision: str = "") -> s
 
 def _production_sessions_enabled() -> bool:
     return os.environ.get(create_ui.SESSIONS_ENV) == "1"
+
+
+AFTER_CREATE_STEPS = ("bo_edit", "scan_now")  # the follow-up log's step names of the two BackOffice steps after a create
 
 
 def _newest_run_status() -> dict[str, Any] | None:
@@ -10317,8 +10475,10 @@ def _newest_run_status() -> dict[str, Any] | None:
     progress = _production_run_progress_steps(reference)
     if progress is None:
         return None
+    parent = production_records_parent()
     return remote_run_status.from_progress(reference, since, route or CE_ENGINE, progress,
-                                           run_progress.read_milestones(attended_runner.PROGRESS_PATH, reference, since))
+                                           run_progress.read_milestones(attended_runner.PROGRESS_PATH, reference, since),
+                                           {step: case3_followup._last(parent, reference, step) for step in AFTER_CREATE_STEPS})  # noqa: SLF001
 
 
 def start_remote_start_worker() -> Any:
@@ -10328,7 +10488,7 @@ def start_remote_start_worker() -> Any:
         return None
     folder = state_paths.state_dir()
     return remote_start.start_worker(config, folder if folder is not None else Path(__file__).resolve().parents[1] / "integration",
-                                     _start_remote_create, _remote_poll_ssh, newest_run=_newest_run_status)
+                                     _start_remote_create_together, _remote_poll_ssh, newest_run=_newest_run_status)
 
 
 def _remote_poll_ssh(argv: list, data: bytes) -> tuple:
@@ -10363,7 +10523,7 @@ def _issue_one_co_approval(inputs: create_ui.Inputs, reference: str, revision: s
             return False
 
         def org_probe() -> str | None:
-            response = sf_json(["data", "query", "--query", SALESFORCE_ORG_QUERY, "--json"])
+            response = sf_json(ORG_READ_ARGS)
             records = response["result"]["records"]  # type: ignore[index]
             return records[0].get("Id") if isinstance(records, list) and len(records) == 1 else None
 
@@ -10998,6 +11158,9 @@ def _primary_user_card(reference: str) -> str:
                 "list, adds the Salesforce Primary User as Admin only when missing (one guarded request, exactly this person "
                 "and role; BackOffice may email them an invitation), gives control back, then moves the Salesforce stage from "
                 "Scan Completed Successfully to User Created and reads it back.</p>")
+        if stage_now == primary.STAGE_TO and not primary.is_done(last):  # owner report 2026-12-30 (CO-0895): moved by hand
+            body = ("<p class='note'>Salesforce says User Created, so the primary user counts as created. The button is only needed to "
+                    "check the user in BackOffice.</p>") + body
         if not primary.is_done(last):
             body += ("<form class='start-form' method='post' action='" + create_ui.PRIMARY_USER_BY_HAND_PATH + "'>"
                      "<input type='hidden' name='reference' value='" + escape(reference) + "'>"
@@ -11009,18 +11172,19 @@ def _primary_user_card(reference: str) -> str:
             "class='pill'>Primary user</h2></div>" + lines + body + "</section>")
 
 
-def _audit_chip(reference: str) -> str:
+def _audit_chip(reference: str, stage: str | None = None) -> str:
     """The queue chip of the post-onboarding audit ("" when the CO is not audited)."""
     from integration.onboarding import post_onboard_audit as audit
 
     item = audit_views().get(reference)
     if not item:
         return ""
+    item = audit.with_stage(item, stage)
     css = "chip-ok" if audit.all_done(item) else "chip-warn" if item.get("open") else "chip-neutral"
     return _chip(css, audit.summary_text(item))
 
 
-def _audit_card(reference: str) -> str:
+def _audit_card(reference: str, stage: str | None = None) -> str:
     from integration.onboarding import post_onboard_audit as audit
 
     item = audit_views().get(reference)
@@ -11028,7 +11192,7 @@ def _audit_card(reference: str) -> str:
         return ""
     operator = _current_operator.get()
     may = not vm_mode() and (not login_required() or role_may_operate(desktop_role(operator)))
-    html = audit.card_html(item, reference, may_confirm=may)
+    html = audit.card_html(audit.with_stage(item, stage), reference, may_confirm=may)
     progress = _operator_edit_card(reference, item.get("route"))
     if progress:  # owner request 2026-11-13: the run's own progress bar right under the card title
         html = html.replace("</div><ul>", "</div>" + progress + "<ul>", 1)
@@ -11192,14 +11356,14 @@ def _recent_onboardings(fresh: bool = False) -> list[dict[str, Any]] | None:
     return items
 
 
-def _recent_panel(names: Mapping[str, Any] | None = None) -> str:
+def _recent_panel(names: Mapping[str, Any] | None = None, stages: Mapping[str, Any] | None = None) -> str:
     from integration.onboarding import recent_onboardings as recent
 
     now = production_now()
     try:
         items = _recent_onboardings()
         history = recent.daily_lines(production_records_parent()) if items else []
-        return recent.panel_html(items, now, names, history)
+        return recent.panel_html(recent.with_salesforce(items, stages) if items else items, now, names, history)
     except Exception:  # noqa: BLE001
         return recent.panel_html(None, now)
 
@@ -13465,17 +13629,20 @@ class Handler(BaseHTTPRequestHandler):
             row = detail_row(reference)
         except ReadUnavailable:
             self.send_page(HTTPStatus.SERVICE_UNAVAILABLE, page_salesforce_unavailable()); return
-        inputs = _create_ui_inputs(reference, row, self.request_operator())
         values = form or {}
-        if path in (create_ui.FOLLOWUP_REVIEW_PATH, create_ui.FOLLOWUP_CONFIRM_PATH):
-            self._post_case3_followup(path, reference, values, inputs, refuse, back)
-            return
         if path == create_ui.CREATE_PATH:
-            code = create_ui.handle_create_post(values, inputs, _launch_production_create_followed,
-                                                lambda ref, revision, route, **kw: _issue_one_co_approval(inputs, ref, revision, route, **kw))
+            with read_ahead.scope() if START_READS_TOGETHER else nullcontext():
+                _begin_start_reads(row)
+                inputs = _create_ui_inputs(reference, row, self.request_operator())
+                code = create_ui.handle_create_post(values, inputs, _launch_production_create_followed,
+                                                    lambda ref, revision, route, **kw: _issue_one_co_approval(inputs, ref, revision, route, **kw))
             if code != "launched":
                 refuse(code); return
             self.send_redirect("/co/" + reference + "?env=prod")  # the CO page shows the progress (same dashboard)
+            return
+        inputs = _create_ui_inputs(reference, row, self.request_operator())
+        if path in (create_ui.FOLLOWUP_REVIEW_PATH, create_ui.FOLLOWUP_CONFIRM_PATH):
+            self._post_case3_followup(path, reference, values, inputs, refuse, back)
             return
         if path in (create_ui.PRIMARY_USER_PATH, create_ui.PRIMARY_USER_BY_HAND_PATH):
             code = _post_primary_user(path, reference, values)
@@ -14130,6 +14297,7 @@ if __name__ == "__main__":
     _timing_logger.addHandler(_timing_handler)
     _timing_logger.setLevel(logging.INFO)
     if not vm_mode():
+        globals()["START_READS_TOGETHER"] = True
         _RECENT_CACHE["write"] = True  # the served desktop process keeps the daily history (never imports or tests)
         Thread(target=_auto_scan_loop, name="auto-scan", daemon=True).start()
         _VIEW_ID_PERSIST["enabled"] = True  # the served process keeps the list-view id across restarts (before the warm-up)

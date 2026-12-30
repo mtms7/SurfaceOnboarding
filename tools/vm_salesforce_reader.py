@@ -41,7 +41,7 @@ USERNAME = re.compile(r"[^\s@<>'\"]{1,64}@[^\s@<>'\"]{1,190}")
 API_VERSION = re.compile(r"v[0-9]{2}\.0")
 SELECT_ONLY = re.compile(r"\s*SELECT\s", re.IGNORECASE)
 # The one non-query read the dashboard makes: the Open_Onboardings list view's results (GET only, exact path).
-LISTVIEW_RESULTS = re.compile(r"/services/data/v[0-9]{2}\.0/sobjects/Customer_Onboarding__c/listviews/[A-Za-z0-9]{15,18}/results")
+LISTVIEW_RESULTS = re.compile(r"/services/data/v[0-9]{2}\.0/sobjects/Customer_Onboarding__c/listviews/[A-Za-z0-9]{15,18}/results(?:\?limit=2000)?")
 JWT_LIFETIME_SECONDS = 180
 REQUEST_TIMEOUT = 30
 MAX_PAGES = 10

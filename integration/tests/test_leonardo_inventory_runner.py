@@ -330,7 +330,7 @@ class SalesforcePinningTests(unittest.TestCase):
         source = inspect.getsource(runner)
         calls = [line for line in source.splitlines() if "[sf_command()" in line]
         self.assertGreaterEqual(len(calls), 2)
-        for function in (runner.source_for_fill, runner._sf_records):
+        for function in (runner.source_for_fill, runner._sf_records_now):
             self.assertIn('"--target-org", sf_target_org()', inspect.getsource(function))
 
     def test_reads_use_the_pinned_alias(self):

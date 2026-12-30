@@ -359,4 +359,4 @@ class HeaderPhaseTests(unittest.TestCase):
 
     def test_the_header_uses_the_card_phase(self):
         source = Path(dashboard.__file__).read_text(encoding="utf-8")
-        self.assertIn('head += _chip(*CREATE_PHASE_CHIPS[shown.get("phase", state["phase"])])', source)
+        self.assertIn('head += _chip(*(shown.get("chip") or CREATE_PHASE_CHIPS[shown.get("phase", state["phase"])]))', source)

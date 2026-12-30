@@ -38,7 +38,8 @@ LOCK_REASON_TEXT = {
     "production_approval_expired": "The configured production approval is expired.",
     "production_runner_not_supported": "The production runner is not supported in this build.",
     "production_dry_run_not_supported": "The production dry run is locked in this build.",
-    "vm_read_only": "The VM dashboard is read-only guidance; create runs from the owner's Windows desktop.",
+    "vm_read_only": "On this server an onboarding starts with the Onboard in production button of the CO; the run itself works on the "
+                    "onboarding PC.",
     "production_lock_unreadable": "The lock state cannot be read, so production create counts as locked.",
 }
 

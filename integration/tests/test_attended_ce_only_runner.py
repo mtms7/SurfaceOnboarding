@@ -4266,8 +4266,10 @@ class ApprovedPendingBaselineTests(unittest.TestCase):
 
     def test_the_readers_ask_salesforce_for_the_approval_status(self):
         import inspect
-        for reader in (runner.surface_fill_source, runner.read_case3_fill_source):  # the query moved there 2026-11-02
-            self.assertIn("Onboarding_Approval_Status__c", inspect.getsource(reader))
+        for query, reader in ((runner._surface_co_query, runner.surface_fill_source),  # the query texts moved 2026-12-30
+                              (runner._case3_co_query, runner.read_case3_fill_source)):
+            self.assertIn("Onboarding_Approval_Status__c", query("CO-0800"))
+            self.assertIn(query.__name__ + "(reference)", inspect.getsource(reader))
         self.assertIn('approved=row.get("Onboarding_Approval_Status__c") == APPROVED_STATUS',
                       inspect.getsource(runner._surface_source_from_row))
 

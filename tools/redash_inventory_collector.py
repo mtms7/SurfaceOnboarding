@@ -443,7 +443,7 @@ def collect(opener: Any, key: str, *, root: Path | None = None, now: datetime | 
         raise CollectorError("redash_result_shrunk")
     payload = inventory.snapshot_payload(
         environment, assembled, normalized.retrieved_at, acquisition=inventory.REDASH_ACQUISITION,
-        source=redash.source_meta(normalized, now, refreshed=refreshed), expected_paths=redash.expected_paths(query_id))
+        source=redash.source_meta(normalized, now, refreshed=refreshed), expected_paths=redash.expected_paths(query_id, normalized.rows))
     payload = redash.attach_v2(payload, normalized)  # query 253 only: flat v2 values, row_schema marker, re-hash
     drift = payload["schema_drift"]
     summary = {"environment": environment.name, "environment_label": environment.label,

@@ -49,35 +49,42 @@ def word(value: object) -> str:
     return text if _WORD.fullmatch(text) else "unexpected_result"
 
 
+def _pairs(items: object) -> bool:
+    return (isinstance(items, list) and len(items) <= MAX_ITEMS
+            and all(isinstance(item, list) and len(item) == 2 and all(isinstance(text, str) and _WORD.fullmatch(text) for text in item)
+                    for item in items))
+
+
 def clean(raw: object) -> dict[str, Any] | None:
     """The status with exactly the known fields, or None when any of them is not as expected (then nothing is shown or stored)."""
     if not isinstance(raw, dict):
         return None
     co, state, since = raw.get("co"), raw.get("state"), raw.get("since")
     code, route, request, percent = raw.get("code", ""), raw.get("route", ""), raw.get("request", ""), raw.get("percent", 0)
-    steps, checks = raw.get("steps", []), raw.get("checks", [])
+    steps, checks, after = raw.get("steps", []), raw.get("checks", []), raw.get("after", [])
     if (not isinstance(co, str) or not _REFERENCE.fullmatch(co) or state not in STATES or parse(since) is None
             or not all(isinstance(text, str) and (not text or _WORD.fullmatch(text)) for text in (code, route))
             or not isinstance(request, str) or (request and not _NONCE.fullmatch(request))
             or isinstance(percent, bool) or not isinstance(percent, int) or not 0 <= percent <= 100
             or not isinstance(steps, list) or len(steps) > MAX_ITEMS or any(step not in STEP_STATES for step in steps)
-            or not isinstance(checks, list) or len(checks) > MAX_ITEMS
-            or any(not isinstance(item, list) or len(item) != 2 or not all(isinstance(text, str) and _WORD.fullmatch(text) for text in item)
-                   for item in checks)):
+            or not _pairs(checks) or not _pairs(after)):
         return None
     return {"co": co, "state": state, "since": since, "code": code, "route": route, "request": request, "percent": percent,
-            "steps": list(steps), "checks": [list(item) for item in checks]}
+            "steps": list(steps), "checks": [list(item) for item in checks], "after": [list(item) for item in after]}
 
 
-def from_progress(co: str, since: str, route: str, progress: Mapping[str, Any], events: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+def from_progress(co: str, since: str, route: str, progress: Mapping[str, Any], events: Iterable[Mapping[str, Any]],
+                  after: Mapping[str, str | None] | None = None) -> dict[str, Any] | None:
     """The status of a run from the PC's own progress bar (recorded evidence only). A run that failed before its first step was done
-    sent nothing to BackOffice: ``refused``. Later than that a person must look: ``stopped``."""
+    sent nothing to BackOffice: ``refused``. Later than that a person must look: ``stopped``. ``after``: the recorded result words of the
+    two BackOffice steps after the create (operator and scan); before 2026-12-30 the VM said "Done" without them (CO-0920)."""
     steps = [state for _label, state in progress.get("steps") or ()]
     failed = progress.get("failed")
     state = "done" if progress.get("done") else ("stopped" if steps[:1] == ["done"] else "refused") if failed else "running"
     checks = [[word(event.get("step")), word(event.get("outcome"))] for event in events if str(event.get("step", "")).startswith("pcr_")]
     return clean({"co": co, "state": state, "since": since, "route": route, "code": word(failed) if failed else "",
-                  "percent": int(progress.get("percent") or 0), "steps": steps, "checks": checks[-MAX_ITEMS:]})
+                  "percent": int(progress.get("percent") or 0), "steps": steps, "checks": checks[-MAX_ITEMS:],
+                  "after": [[word(step), word(result)] for step, result in (after or {}).items() if result]})
 
 
 # ----- VM side -------------------------------------------------------------------------------------------------------------

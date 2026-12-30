@@ -119,6 +119,15 @@ class VmStepTests(unittest.TestCase):
             self.assertIn(text, code)
         self.assertIsNone(re.search(r"r5[0-3]|step48|workato", code.lower()))
 
+    def test_step50_moves_only_between_r55_and_r56_and_runs_the_new_tests(self):
+        raw = (REPO / "integration" / "deployment" / "vm_pilot" / "_step50_newvm_r56.sh").read_bytes()
+        self.assertNotIn(b"\r", raw)
+        code = "\n".join(line for line in raw.decode("utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#"))
+        for text in ("RFROM=$OPT/app-r55-4065b92", "RTO=$OPT/app-r56-__TREE__", "grep -q '^OK' /tmp/r56-suite.txt",
+                     "test_faster_start_and_lists_2026_12_30"):
+            self.assertIn(text, code)
+        self.assertIsNone(re.search(r"r5[0-4]|step49|workato", code.lower()))
+
     def test_the_vm_run_check_changes_nothing(self):
         code = (REPO / "integration" / "deployment" / "vm_pilot" / "_check_vm_can_run_onboardings.sh").read_bytes()
         self.assertNotIn(b"\r", code)

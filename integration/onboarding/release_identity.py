@@ -13,7 +13,7 @@ from __future__ import annotations
 from hashlib import sha256
 from pathlib import Path
 
-RELEASE = "r55"
+RELEASE = "r56"
 ROOT = Path(__file__).resolve().parents[2]
 CODE_FOLDERS = ("integration/onboarding", "tools")
 UNKNOWN = "unknown"

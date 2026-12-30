@@ -169,6 +169,16 @@ def after_edit(reply: Any, intended: Mapping[str, Any], expected_row: Mapping[st
     return VERIFIED
 
 
+def kept_words(reply: Any, intended: Mapping[str, Any], account_id: str) -> dict[str, str]:
+    """What the re-read row holds, for the result line of a save that did not read back: the hours and the number of operators, no name."""
+    _state, row = _row(reply, intended, account_id)
+    if row is None:
+        return {"row_hours": "no_row"}
+    hours, names = row.get("campaignsTimeoutInHours"), operator_names(row)
+    return {"row_hours": str(hours) if type(hours) is int and 0 <= hours <= 9999 else "none" if hours is None else "other",
+            "row_operators": "unreadable" if names is None else str(len(names))}
+
+
 def edit_response_problem(method: Any, path_id: Any, status: Any, account_id: str) -> str | None:
     """The app's own edit reply: exactly this tenant and 2xx, else the code."""
     if str(method).upper() != "POST" or path_id != account_id:

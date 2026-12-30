@@ -35,7 +35,7 @@ RESULT_OUTCOMES = (production_create.OUTCOME_DRY_RUN, production_create.OUTCOME_
 _STAMP = "%Y-%m-%dT%H:%M:%SZ"
 
 GATE_TEXT = {
-    "vm_read_only": "The VM dashboard is read-only guidance; the dry run runs from the owner's Windows desktop.",
+    "vm_read_only": "The dry run works on the onboarding PC, not on this server.",
     "production_dry_run_not_supported": "The production dry run is locked in this build.",
     "salesforce_not_fresh": "The Salesforce data is not fresh: refresh the page.",
     "route_not_case3": "This CO is not a Credential Exposure or Surface & Credential Exposure New onboarding.",

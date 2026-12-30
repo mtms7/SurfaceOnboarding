@@ -543,14 +543,39 @@ def edit_note(parent: Path, co: str) -> str:
     from . import production_case3_edit as edit
 
     result = _last(parent, co, edit.STEP)
-    if result is None:
-        return MANUAL_AFTER_TEXT
-    if result in edit.TEXT:
-        return edit.TEXT[result]
+    return MANUAL_AFTER_TEXT if result is None else edit_result_text(result)
+
+
+def edit_result_text(result: str, hours: int | None = None) -> str:
+    """One sentence for a recorded post-create Edit Account result (``hours``: 24 on a CE-only tenant, else 90)."""
+    from . import production_case3_edit as edit
+
+    hours = hours or edit.SCAN_HOURS
+    text = edit.result_text(result, hours)
+    if text:
+        return text
     if result in ("write_started", "write_uncertain"):
         result = "edit_save_no_signal"
-    return ("The automatic Edit Account did not finish (" + result + "): open Edit Account in BackOffice, check Maximum scan "
-            "Duration (hours) is 90 and the Operator Account is the Technical Advisor's; it is not repeated automatically.")
+    head = ("Edit Account was saved, but the values read back differ" if result == "edit_values_not_kept"
+            else "The automatic Edit Account did not finish")
+    return (head + " (" + result + "): open Edit Account in BackOffice, check Maximum scan "
+            "Duration (hours) is " + str(hours) + " and the Operator Account is the Technical Advisor's; it is not repeated automatically.")
+
+
+def after_create_items(edit_result: str | None, scan_result: str | None, route: Any = ids_wb.CASE3_ROUTE,
+                       tenant: Mapping[str, Any] | None = None) -> list[str]:
+    """What the run could not confirm in BackOffice, from its two result words (all the VM's live status has). ``tenant``: the clone row
+    of a CE-only create, when there is one; it ends the item once the copy shows the 24 hours and an operator."""
+    from . import production_case3_edit as edit
+    from . import production_case3_scan_now as scan_now
+
+    ce_only = edit.ROUTE_SCAN_HOURS.get(route) == edit.CE_ONLY_SCAN_HOURS
+    done = (edit_result is None or edit_result in EDIT_DONE or (ce_only and isinstance(tenant, Mapping)
+            and tenant.get("campaigns_timeout_hours") == edit.CE_ONLY_SCAN_HOURS and tenant.get("operator_assigned") is True))
+    items = [] if done else [
+        edit_result_text(edit_result, edit.CE_ONLY_SCAN_HOURS if ce_only else edit.SCAN_HOURS)]
+    scan = None if ce_only else scan_now.action_needed(scan_result, edit_result)
+    return items + ([scan] if scan else [])
 
 
 EDIT_DONE = frozenset({"edit_verified", "edit_already_set"})
@@ -606,8 +631,12 @@ def clone_shows(tenant: Mapping[str, Any] | None) -> dict[str, bool]:
     last, created = scan.get("last_recon_scan_ms"), tenant.get("created")
     scanned = scan.get("status") in scan_now.STARTED_STATUSES or (
         type(last) is int and type(created) is int and last > created)
-    edited = tenant.get("campaigns_timeout_hours") == 90 and tenant.get("operator_assigned") is True
-    return {"edit": edited, "scan": scanned}
+    hours, operator = tenant.get("campaigns_timeout_hours"), tenant.get("operator_assigned") is True
+    return {"edit": hours == 90 and operator, "scan": scanned, "operator_only": operator and hours is None}
+
+
+HOURS_ONLY_TEXT = ("The operator is set. Check that Maximum scan Duration (hours) is 90 in Edit Account: the tenant database copy has no "
+                   "value for it.")
 
 
 def action_items(parent: Path, co: str, tenant: Any = "load") -> list[str]:
@@ -625,7 +654,8 @@ def action_items(parent: Path, co: str, tenant: Any = "load") -> list[str]:
     shown = clone_shows(clone_tenant(parent, co) if tenant == "load" else tenant)
     items: list[str] = []
     if edit_open and not shown["edit"]:
-        items.append(edit_note(parent, co))
+        # Owner report 2026-12-30 (CO-0895): the operator is on the tenant, only the hours are not in the database copy.
+        items.append(HOURS_ONLY_TEXT if shown.get("operator_only") else edit_note(parent, co))
     if scan_text and not shown["scan"]:
         items.append(scan_text)
     return items

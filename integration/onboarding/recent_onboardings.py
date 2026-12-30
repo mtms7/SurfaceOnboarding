@@ -211,6 +211,8 @@ def describe(check: Mapping[str, Any], live: Mapping[str, Any] | None, tenant: A
             hours = tenant.get("campaigns_timeout_hours")
         if type(hours) in (int, float) and not isinstance(hours, bool):
             return word, f"Maximum scan Duration is {hours:g} h"
+        if source == "clone":
+            return word, "the tenant database copy has no Maximum scan Duration for this tenant"
         return word, "Maximum scan Duration not readable"
     if key == "primary_user":  # our own record only (post_onboard_audit.PRIMARY_USER_NOTE)
         result = primary[0]
@@ -222,12 +224,32 @@ def describe(check: Mapping[str, Any], live: Mapping[str, Any] | None, tenant: A
 
 # --- one CO ---------------------------------------------------------------------------------------------------------------
 
+def _newer_than_live(clone_at: Any, live: Mapping[str, Any] | None) -> bool:
+    """A clone that is not fresh still beats an OLDER BackOffice reading. Before 2026-12-30 a stale clone was dropped and the list fell back
+    to a reading of the create day (CO-0895: "no operator" and "scan running" ten days after both were done)."""
+    live_at = audit._parse(live.get("recorded_at")) if isinstance(live, Mapping) else None  # noqa: SLF001
+    return live_at is not None and isinstance(clone_at, datetime) and clone_at > live_at
+
+
+def with_salesforce(items: Iterable[Mapping[str, Any]], stages: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """The panel items with what the open Salesforce list knows (``{co: stage}``; None or empty = not read: unchanged). A CO that is not in
+    that list any more is ``closed``: finished or closed there, so nothing on it needs attention."""
+    out = []
+    for item in items:
+        co = item.get("co")
+        shown = {**item, "recorded": item.get("checks") or ()}
+        if stages:
+            shown = {**audit.with_stage(shown, stages.get(co)), "closed": co not in stages}
+        out.append(shown)
+    return out
+
+
 def co_status(parent: Path, co: str, route: str, live: Mapping[str, Any] | None,
               clones: list[Mapping[str, Any]]) -> dict[str, Any]:
     """The audit view of one CO from both regions, plus ``region``, ``clone_day`` and per check ``word`` / ``why``."""
     uuid = audit._verified_uuid(parent, co)  # noqa: SLF001
     region, tenant = find_tenant(uuid, clones)
-    trusted = tenant if region is not None and region.get("fresh") else None
+    trusted = tenant if region is not None and (region.get("fresh") or _newer_than_live(region.get("at"), live)) else None
     clone_at = region.get("at") if trusted is not None else None
     primary = audit.primary_user_result(parent, co) if "primary_user" in audit.CHECKS.get(route, ()) else (None, None)
     item = audit.view(route, live, trusted, clone_at, primary, audit.operator_confirmation(parent, co),
@@ -366,8 +388,8 @@ def panel_html(items: list[Mapping[str, Any]] | None, now: datetime, names: Mapp
         return head("<span class='chip chip-neutral'>Status unavailable</span>") + "</details></section>"
     if not items:
         return head("<span class='muted'>no dashboard creates yet</span>") + "</details></section>"
-    states = [[c.get("state") for c in item.get("checks") or ()] for item in items]
-    done = sum(1 for s in states if all(x == audit.DONE for x in s))
+    states = [[c.get("state") for c in item.get("checks") or ()] for item in items if not item.get("closed")]
+    done = sum(1 for s in states if all(x == audit.DONE for x in s)) + len(items) - len(states)
     need = sum(1 for s in states if audit.OPEN in s)
     unchecked = len(items) - done - need
     summary = ("<span class='muted'>last " + str(len(items)) + "</span>"
@@ -381,14 +403,19 @@ def panel_html(items: list[Mapping[str, Any]] | None, now: datetime, names: Mapp
     for item in items:
         co = str(item.get("co") or "")
         name = (names or {}).get(co)
-        changed = changed_since(lines, co, today, item.get("checks") or ())
+        changed = None if item.get("closed") else changed_since(lines, co, today, item.get("recorded") or item.get("checks") or ())
         meta = " · ".join(part for part in (ROUTE_CHIP.get(str(item.get("route")), ""), item.get("region") or "region —",
                                             "created " + _short_day(item.get("created_at"))) if part)
         left = ("<div><a class='co' href='/co/" + escape(co, quote=True) + "?env=prod'>" + escape(co) + "</a>"
                 + (" <span class='muted'>" + escape(str(name)) + "</span>" if isinstance(name, str) and name else "")
                 + "<span class='meta'>" + escape(meta) + "</span></div>")
         pending = [c for c in item.get("checks") or () if c.get("state") != audit.DONE]
-        if not pending:
+        if item.get("closed"):  # finished in Salesforce: no warning; what the data still shows stays readable
+            status = "<span class='chip chip-ok'>Closed in Salesforce</span>"
+            left_over = ", ".join(str(c.get("word") or c.get("key")) for c in pending)
+            status += "<span class='why'>" + escape("Not in the open list any more. Tenant data still says: " + left_over) + "</span>" \
+                if left_over else ""
+        elif not pending:
             status = "<span class='chip chip-ok'>All done</span>"
         else:
             status = "".join("<span class='chip " + ("chip-warn" if c.get("state") == audit.OPEN else "chip-neutral") + "'>"

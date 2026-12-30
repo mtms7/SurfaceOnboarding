@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import functools
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -68,6 +69,7 @@ import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from integration.onboarding import (  # noqa: E402
+    read_ahead,
     production_approval, production_case3_contract as case3_contract, production_contract, production_create,
     production_create_record, production_dry_run, production_probe, production_surface_contract as surface_contract,
     run_progress, runner_child_log, tenant_name_decision, verified_tenant)
@@ -424,6 +426,11 @@ def source_for_fill(reference: str) -> tuple[str, str, str, str, str]:
 
 
 def _sf_records(query: str) -> list[Any]:
+    """The records of one read-only query: read now, or begun moments ago by this same start (``read_ahead``)."""
+    return read_ahead.get(("sf_records", query), lambda: _sf_records_now(query))
+
+
+def _sf_records_now(query: str) -> list[Any]:
     """Run one read-only sf query and return its records, failing closed.
 
     A timeout (subprocess.TimeoutExpired is not an OSError) becomes a
@@ -434,7 +441,7 @@ def _sf_records(query: str) -> list[Any]:
         completed = subprocess.run(
             [sf_command(), "data", "query", "--query", query, "--json", "--target-org", sf_target_org()],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-            text=True, encoding="utf-8", errors="replace", timeout=45, check=False,
+            text=True, encoding="utf-8", errors="replace", timeout=60, check=False,
         )
     except subprocess.SubprocessError as exc:
         raise ValueError("salesforce_cli_timeout") from exc
@@ -447,6 +454,61 @@ def _sf_records(query: str) -> list[Any]:
     if completed.returncode or payload["status"] != 0 or not isinstance(records, list):
         raise ValueError()
     return records
+
+
+# The fixed source reads, each written once: a start begins the independent ones together (``read_ahead``), and the check that needs one
+# asks for exactly the same text.
+def _ce_co_query(reference: str) -> str:
+    return (
+        "SELECT Name, LastModifiedDate, Account__c, Account_Name__c, "
+        "Email_Domains__c, Account_Country__c, Onboarding_Product__c, Onboarding_Type__c, Account_UUID__c, "
+        "Surface_Tenant_Region__c, Onboarding_Comments__c "
+        "FROM Customer_Onboarding__c WHERE Name = '" + reference + "' LIMIT 2")
+
+
+def _surface_co_query(reference: str) -> str:
+    return (
+        "SELECT Name, LastModifiedDate, Account__c, Account_Name__c, Account_Country__c, "
+        "Main_Domain__c, Alternate_Domains__c, Onboarding_Product__c, Onboarding_Type__c, Surface_Account_ID__c, "
+        "Account_UUID__c, Onboarding_Approval_Status__c, Surface_Tenant_Region__c, Account__r.Delivery_Engineer__r.Name "
+        "FROM Customer_Onboarding__c WHERE Name = '" + reference + "' LIMIT 2")
+
+
+def _case3_co_query(reference: str) -> str:
+    return (
+        "SELECT Name, LastModifiedDate, Account__c, Account_Name__c, Account_Country__c, "
+        "Main_Domain__c, Alternate_Domains__c, Email_Domains__c, Onboarding_Product__c, Onboarding_Type__c, "
+        "Surface_Account_ID__c, Account_UUID__c, Onboarding_Approval_Status__c, Surface_Tenant_Region__c, "
+        "Account__r.Delivery_Engineer__r.Name, Onboarding_Comments__c "
+        "FROM Customer_Onboarding__c WHERE Name = '" + reference + "' LIMIT 2")
+
+
+def _dealhub_query(account_id: str) -> str:
+    return ("SELECT Product_Full_Name__c, DealHub_Status__c, DealHub_Subscription_Start_Date__c, "
+            "DealHub_Subscription_End_Date__c, DealHub_Opportunity__c FROM DealHub_Subscription__c "
+            "WHERE DealHub_Account__c = '" + account_id + "' LIMIT 100")
+
+
+def _identity_query(reference: str) -> str:
+    return ("SELECT Name, Account_Name__c, Main_Domain__c, Alternate_Domains__c, Email_Domains__c, Account_UUID__c, "
+            "Surface_Tenant_Region__c, Onboarding_Product__c, Onboarding_Type__c FROM Customer_Onboarding__c "
+            "WHERE Name = '" + reference + "' LIMIT 2")
+
+
+ORG_ID_QUERY = "SELECT Id FROM Organization LIMIT 1"
+READ_AHEAD_ACCOUNT_ENV = "SURFACE_ONBOARDING_PRODUCTION_READ_AHEAD_ACCOUNT"  # which DealHub read to begin early; the run uses the account of its own CO read
+
+
+def begin_source_reads(route: Any, reference: str, account_id: Any) -> None:
+    """Begin the CO and DealHub reads of ``route`` (nothing for a route or reference it does not know)."""
+    query = {CE_ENGINE: _ce_co_query, SURFACE_ENGINE: _surface_co_query, CASE3_ENGINE: _case3_co_query}.get(route)
+    if query is None or not REFERENCE.fullmatch(reference):
+        return
+    queries = [query(reference)]
+    if isinstance(account_id, str) and re.fullmatch(r"[A-Za-z0-9]{15,18}", account_id):
+        queries.append(_dealhub_query(account_id))
+    for text in queries:
+        read_ahead.start(("sf_records", text), functools.partial(_sf_records, text))
 
 
 def _parse_subscription_date(value: Any) -> date | None:
@@ -663,11 +725,7 @@ def ce_fill_source(reference: str, early_activation: bool = False) -> CeFillSour
     if not REFERENCE.fullmatch(reference):
         raise RuntimeError("invalid_co_reference")
     try:
-        rows = _sf_records(
-            "SELECT Name, LastModifiedDate, Account__c, Account_Name__c, "
-            "Email_Domains__c, Account_Country__c, Onboarding_Product__c, Onboarding_Type__c, Account_UUID__c, "
-            "Surface_Tenant_Region__c, Onboarding_Comments__c "
-            "FROM Customer_Onboarding__c WHERE Name = '" + reference + "' LIMIT 2")
+        rows = _sf_records(_ce_co_query(reference))
         if len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("Name") != reference:
             raise ValueError()
         row = rows[0]
@@ -694,10 +752,7 @@ def ce_fill_source(reference: str, early_activation: bool = False) -> CeFillSour
             raise ValueError()
         email_domain = domains[0]
         names = ce_only_names(account_name)
-        subscription_rows = _sf_records(
-            "SELECT Product_Full_Name__c, DealHub_Status__c, DealHub_Subscription_Start_Date__c, "
-            "DealHub_Subscription_End_Date__c, DealHub_Opportunity__c FROM DealHub_Subscription__c "
-            "WHERE DealHub_Account__c = '" + account_id + "' LIMIT 100")
+        subscription_rows = _sf_records(_dealhub_query(account_id))
         try:
             subscription_start, subscription_end = select_ce_subscription(
                 subscription_rows, active_only=True, pending_if_no_active=early_activation is True)
@@ -1194,11 +1249,7 @@ def surface_fill_source(reference: str, run_day: date | None = None) -> SurfaceF
     if not REFERENCE.fullmatch(reference):
         raise RuntimeError("invalid_co_reference")
     try:
-        rows = _sf_records(
-            "SELECT Name, LastModifiedDate, Account__c, Account_Name__c, Account_Country__c, "
-            "Main_Domain__c, Alternate_Domains__c, Onboarding_Product__c, Onboarding_Type__c, Surface_Account_ID__c, "
-            "Account_UUID__c, Onboarding_Approval_Status__c, Surface_Tenant_Region__c, Account__r.Delivery_Engineer__r.Name "
-            "FROM Customer_Onboarding__c WHERE Name = '" + reference + "' LIMIT 2")
+        rows = _sf_records(_surface_co_query(reference))
         if len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("Name") != reference:
             raise ValueError()
         row = rows[0]
@@ -1243,10 +1294,7 @@ def _surface_source_from_row(reference: str, row: dict[str, Any],
     main, roots, subdomains = classify_surface_domains(row.get("Main_Domain__c"), row.get("Alternate_Domains__c"))
     names = surface_names(account_name)
     resolved = tenant_name_decision.resolve(TENANT_NAMES_PATH, reference, names.tenant_name)
-    subscription_rows = _sf_records(
-        "SELECT Product_Full_Name__c, DealHub_Status__c, DealHub_Subscription_Start_Date__c, "
-        "DealHub_Subscription_End_Date__c, DealHub_Opportunity__c FROM DealHub_Subscription__c "
-        "WHERE DealHub_Account__c = '" + account_id + "' LIMIT 100")
+    subscription_rows = _sf_records(_dealhub_query(account_id))
     entitlement = select_surface_entitlement(subscription_rows, run_day,
                                              approved=row.get("Onboarding_Approval_Status__c") == APPROVED_STATUS)
     if 1 + len(roots) > entitlement.licensed_subdomains:
@@ -1318,12 +1366,7 @@ def read_case3_fill_source(reference: str, run_day: date | None = None) -> Case3
     if not REFERENCE.fullmatch(reference):
         raise RuntimeError("invalid_co_reference")
     try:
-        rows = _sf_records(
-            "SELECT Name, LastModifiedDate, Account__c, Account_Name__c, Account_Country__c, "
-            "Main_Domain__c, Alternate_Domains__c, Email_Domains__c, Onboarding_Product__c, Onboarding_Type__c, "
-            "Surface_Account_ID__c, Account_UUID__c, Onboarding_Approval_Status__c, Surface_Tenant_Region__c, "
-            "Account__r.Delivery_Engineer__r.Name, Onboarding_Comments__c "
-            "FROM Customer_Onboarding__c WHERE Name = '" + reference + "' LIMIT 2")
+        rows = _sf_records(_case3_co_query(reference))
         if len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("Name") != reference:
             raise ValueError()
         row = rows[0]
@@ -8444,9 +8487,7 @@ def _identity_for(reference: str) -> dict[str, Any] | None:
     if not REFERENCE.fullmatch(reference):
         return None
     try:
-        rows = _sf_records("SELECT Name, Account_Name__c, Main_Domain__c, Alternate_Domains__c, Email_Domains__c, Account_UUID__c, "
-                           "Surface_Tenant_Region__c, Onboarding_Product__c, Onboarding_Type__c FROM Customer_Onboarding__c "
-                           "WHERE Name = '" + reference + "' LIMIT 2")
+        rows = _sf_records(_identity_query(reference))
     except Exception:  # noqa: BLE001 - fail closed: the CO is then "not checked", never clear
         return None
     if len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("Name") != reference:
@@ -11122,6 +11163,7 @@ def main() -> int:
     if args.owner_go and not args.production_create:
         parser.error("--owner-go is only valid with --production-create")
     if args.production_create:
+        read_ahead.begin()  # this process is one start: its independent Salesforce reads may begin together
         if not args.co or not args.revision:
             parser.error("--co and --revision are required with --production-create")
         if (args.dry_run or args.confirm_write or args.production_probe or args.production_dry_run
@@ -11370,7 +11412,7 @@ def _pcr_org_problem(environ: Any, probe: Any = None) -> str | None:
     if not re.fullmatch(r"[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?", expected):
         return "salesforce_org_not_pinned"  # no expected org Id (or a malformed one): the runner refuses, never skips the pin
     try:
-        rows = (probe or (lambda: _sf_records("SELECT Id FROM Organization LIMIT 1")))()
+        rows = (probe or (lambda: _sf_records(ORG_ID_QUERY)))()
         org = rows[0].get("Id") if isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict) else None
     except Exception:
         return "salesforce_org_not_pinned"
@@ -11921,6 +11963,11 @@ def _pcr_case3_edit(page: Any, guard: Any, intended: dict[str, Any], expected_ro
             verdict = "edit_saved_unverified"
         if verdict not in ("edit_saved_unverified", "edit_values_not_kept"):
             break
+    if verdict == "edit_values_not_kept" and diag is not None:  # CO-0920 2026-12-30: the result line did not say which value it was
+        try:
+            diag.update(edit.kept_words(read(), intended, account_id))
+        except Exception:
+            pass
     mark("op_verified", verdict)
     return verdict
 
@@ -12044,6 +12091,12 @@ def _pcr_case3_scan_now(page: Any, guard: Any, intended: dict[str, Any], account
             items.first.click(timeout=FIELD_TIMEOUT_MS)
         response = info.value
     except Exception:
+        try:  # CO-0920 2026-12-30: one click, no request. Which window stood there (counts only), so the next run explains it
+            diag["dialogs_after_click"] = str(page.get_by_role("dialog").count())
+            diag["confirm_buttons_after_click"] = str(page.get_by_role("button", name=re.compile(
+                r"^\s*(confirm|yes|start|scan now|run|ok)\s*$", re.IGNORECASE)).count())
+        except Exception:
+            pass
         return "scan_now_id_mismatch" if guard.scan_blocked else "scan_now_no_signal"  # never clicked again
     finally:
         guard.disarm_scan_now()
@@ -12814,6 +12867,9 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
     operator, ticket_reason = launch_ticket.consume(ticket_folder, reference, acknowledged_revision, reference_value, now)
     if operator is None:
         return refused(ticket_reason)
+    if org_probe is None and load_source is None:  # the org pin and the CO's own reads do not depend on each other: begin them together
+        read_ahead.start(("sf_records", ORG_ID_QUERY), lambda: _sf_records(ORG_ID_QUERY))
+        begin_source_reads(route, reference, environ.get(READ_AHEAD_ACCOUNT_ENV))
     org_problem = _pcr_org_problem(environ, org_probe)
     if org_problem:
         return refused(org_problem)
@@ -12905,6 +12961,8 @@ def run_production_create(reference: str, acknowledged_revision: str, *, owner_g
 
     def source_check(_inputs: Any) -> tuple[str, bool]:
         """Re-read the CO from Salesforce (the guarded fixed read): current revision and whether an Account UUID exists."""
+        if load_source is None:
+            begin_source_reads(route, reference, environ.get(READ_AHEAD_ACCOUNT_ENV))  # both begun now: as fresh as before
         again = read_source(reference)
         return again.source_revision, bool(again.salesforce_id_present)
 

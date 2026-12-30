@@ -190,8 +190,12 @@ class SfJsonAdapterTests(unittest.TestCase):
         sf_json = vr.make_sf_json(rest, self.Unavailable)
         self.assertEqual(sf_json(["api", "request", "rest", path, "--method", "GET"]), body)
         self.assertEqual(opener.requests[1][0:2], ("GET", INSTANCE + path))
+        whole, opener_2 = client({"/listviews/": [body]})  # the whole list (2026-12-30: without a limit Salesforce sends 25 rows)
+        self.assertEqual(vr.make_sf_json(whole, self.Unavailable)(["api", "request", "rest", path + "?limit=2000", "--method", "GET"]), body)
+        self.assertEqual(opener_2.requests[1][0:2], ("GET", INSTANCE + path + "?limit=2000"))
         bad_paths = ("/services/data/v67.0/sobjects/Account/listviews/00BAA000000abcd/results",
                      "/services/data/v67.0/sobjects/Customer_Onboarding__c/listviews/00BAA000000abcd/results?x=1",
+                     path + "?limit=5", path + "?limit=2000&offset=5", path + "?limit=2000?limit=2000",
                      "/services/data/v67.0/sobjects/Customer_Onboarding__c/listviews/../results",
                      "/services/data/v67.0/sobjects/Customer_Onboarding__c/listviews/short/results",
                      "https://evil.example/services/data/v67.0/sobjects/Customer_Onboarding__c/listviews/00BAA000000abcd/results",

@@ -36,7 +36,7 @@ def stamp(moment):
 
 def running(**over):
     return {"co": CO, "state": "running", "since": stamp(NOW), "code": "", "route": SURFACE, "request": NONCE, "percent": 5,
-            "steps": ["active", "pending", "pending", "pending", "pending"], "checks": [], **over}
+            "steps": ["active", "pending", "pending", "pending", "pending"], "checks": [], "after": [], **over}
 
 
 class StatusWordsTests(unittest.TestCase):
@@ -46,6 +46,7 @@ class StatusWordsTests(unittest.TestCase):
         for bad in (dict(co="CO-1; x"), dict(co="Example Bank"), dict(state="ok"), dict(code="<b>x</b>"), dict(code="Two words"),
                     dict(route="a b"), dict(percent=101), dict(percent=True), dict(percent="5"), dict(steps=["done", "<i>"]),
                     dict(steps=["done"] * 13), dict(checks=[["pcr_form", "bank.example"]]), dict(checks=[["pcr_form"]]),
+                    dict(after=[["bo_edit", "Example Operator"]]), dict(after="bo_edit"),
                     dict(request="xyz"), dict(since="yesterday")):
             with self.subTest(bad=bad):
                 self.assertIsNone(rrs.clean(running(**bad)))
@@ -163,7 +164,8 @@ class ChannelTests(unittest.TestCase):
 
     def test_a_status_for_another_request_is_not_the_answer_to_this_one(self):
         self.click()
-        rs.receive_run(self.vm, running(request="b" * 32, state="refused", code="clone_stale"), self.now)
+        # "since" from this test's own clock: a refusal is shown for one hour, so a fixed time made this test fail an hour later.
+        rs.receive_run(self.vm, running(request="b" * 32, state="refused", code="clone_stale", since=stamp(self.now)), self.now)
         self.assertEqual(self.shown()["answers"], "")
         self.assertEqual(self.click(after=5), "request_pending")
         rs.receive_run(self.vm, running(co="CO-1; x"), self.now)  # a damaged status changes nothing
@@ -171,7 +173,7 @@ class ChannelTests(unittest.TestCase):
 
     def test_a_status_only_poll_never_takes_a_request_and_an_old_poll_still_works(self):
         self.click()
-        busy = rs.build_poll_bundle(KEY, datetime.now(timezone.utc), running(), status_only=True)
+        busy = rs.build_poll_bundle(KEY, datetime.now(timezone.utc), running(since=stamp(self.now)), status_only=True)
         self.assertEqual(ingest.poll_remote_start(busy, KEY, self.vm), "none")
         plain = rs.build_poll_bundle(KEY, datetime.now(timezone.utc))
         self.assertTrue(ingest.poll_remote_start(plain, KEY, self.vm).startswith("remote-start " + CO))

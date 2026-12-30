@@ -206,7 +206,7 @@ class WorkerWiringTests(unittest.TestCase):
                 patch.object(dashboard.state_paths, "state_dir", return_value=None):
             self.assertEqual(dashboard.start_remote_start_worker(), "THREAD")
         self.assertIs(worker.call_args.args[0], config)
-        self.assertIs(worker.call_args.args[2], dashboard._start_remote_create)
+        self.assertIs(worker.call_args.args[2], dashboard._start_remote_create_together)
 
 
 class VmRequestRouteTests(snap.SnapshotDashboardCase):

@@ -75,6 +75,9 @@ _CO = re.compile(r"CO-[0-9]{3,6}")
 _STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 _ENUM = re.compile(r"[A-Z][A-Z0-9_]{0,39}")
 _FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+# Owner report 2026-12-30 (CO-0895): the customer's user was created by hand and the CO moved to User Created in Salesforce, but the list
+# kept saying "Primary user missing". The stage is the team's own confirmation: from User Created on, the check is done.
+USER_STAGES = frozenset({"User Created", "Onboarding Completed"})
 PRIMARY_DONE = frozenset({"user_created_verified", "user_already_present", "owner_confirmed_by_hand"})
 
 
@@ -432,6 +435,18 @@ def view(route: str, live: Mapping[str, Any] | None, clone_tenant: Any, clone_at
             "note": None}
 
 
+def with_stage(item: Mapping[str, Any], stage: Any) -> dict[str, Any]:
+    """``item`` with the primary-user check done when the CO's Salesforce stage says so (``USER_STAGES``). Display only: the scan rule
+    (``finished``) and every step that writes keep using the item without it."""
+    checks = [dict(check) for check in item.get("checks") or ()]
+    if stage in USER_STAGES:
+        for check in checks:
+            if check.get("key") == "primary_user" and check.get("state") != DONE:
+                check.update({"state": DONE, "source": "stage", "at": None, "word": "", "why": ""})
+    return {**item, "checks": checks, "open": sum(1 for c in checks if c.get("state") == OPEN),
+            "unknown": sum(1 for c in checks if c.get("state") == UNKNOWN)}
+
+
 def all_done(item: Mapping[str, Any]) -> bool:
     return item.get("open") == 0 and item.get("unknown") == 0
 
@@ -497,7 +512,8 @@ def card_html(item: Mapping[str, Any], reference: str | None = None, may_confirm
     icon = {DONE: "&#10003;", OPEN: "&#9679;", UNKNOWN: "?"}
     rows = []
     for check in item.get("checks") or ():
-        source = {"live": "BackOffice", "clone": "clone", "record": "dashboard record"}.get(check.get("source"), "no data")
+        source = {"live": "BackOffice", "clone": "clone", "record": "dashboard record",
+                  "stage": "Salesforce stage"}.get(check.get("source"), "no data")
         if check.get("source") == "confirmed":
             source = "confirmed by " + str(check.get("by") or "an operator")
         when = (check.get("at") or "")[:16].replace("T", " ")

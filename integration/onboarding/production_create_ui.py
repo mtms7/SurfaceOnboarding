@@ -104,7 +104,8 @@ GATE_TEXT = {
     "scan_check_running": "A CE scan check is already running.",
     "stage_not_expected": "The Salesforce stage was not the expected one, so it was left unchanged.",
     "stage_write_needs_review": "An earlier stage change has no confirmed result; check Salesforce by hand before anything else.",
-    "vm_read_only": "The VM dashboard is read-only guidance; create runs from the owner's Windows desktop.",
+    "vm_read_only": "On this server an onboarding starts with the Onboard in production button of the CO. The run itself, and every "
+                    "other step that writes, works on the onboarding PC.",
     "production_runner_not_supported": "The production runner is locked in this build.",
     "production_dry_run_not_supported": "The production dry run is locked in this build.",
     "production_locked": "Production sessions are not unlocked on this desktop.",

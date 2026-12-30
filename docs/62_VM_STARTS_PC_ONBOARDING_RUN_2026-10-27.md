@@ -83,6 +83,20 @@ refused by the 15-minute pause, and the progress bar existed only on `127.0.0.1:
 * `tools/pc_release.ps1` does not restart the dashboard while a click is being answered.
 * The PC polls every 6 s while something is open, else every 20 s. No news for 3 minutes is shown as "No news", never as running.
 
+## After the click: faster, and the result on the page (r56, owner reports 2026-12-30, CO-0920)
+
+* **Faster:** every Salesforce read starts the Salesforce CLI (7 to 17 s each, at times over 30 s although Salesforce answers at once). Ten of
+  them ran one after another, so BackOffice opened about 2 minutes 20 seconds after the click. Independent reads now run together
+  (`read_ahead.py`): the same checks, the same number of reads, each early result used once and only by the start that began it. Measured with
+  CO-0920: 97 s to 38 s before the runner starts, 41 s to 18 s inside it, with single reads of 14 to 18 s that day.
+* **Slow CLI:** a read may take 60 s before the start is refused (35 s before).
+* **Onboarded page:** a CO with a confirmed create shows "Onboarded", what the run could not confirm in BackOffice, and no "Blocked",
+  "Locked" or "read-only" text. A create that was not confirmed says so and is never called onboarded.
+* **Open list:** Salesforce sends only the first 25 rows of a list view and still reports it complete. The dashboard now asks for the whole
+  list (`?limit=2000`); there were 23 open COs that day.
+* **"Need attention" list:** a CO that left the open list is "Closed in Salesforce" and not counted; stage User Created or later proves the
+  primary user; a copy newer than the last BackOffice reading wins. Maximum scan Duration needs docs/75.
+
 ## Not done / limits
 
 * Only one account can start a run (G2). Owner decision 2026-12-30: every admin and super admin, each signing in on their own PC; see docs/73,

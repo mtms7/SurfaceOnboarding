@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
 import re
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from .leonardo_inventory import EXPECTED_PATHS, MAX_ALTERNATE_DOMAINS, REDASH_MAX_TOTAL, InventoryError
 
@@ -46,7 +46,11 @@ PASSTHROUGH_COLUMNS = frozenset({
     "accountLicense.scanningFrequency", "accountLicense.leakedCredentialsAllowed"})
 LIST_COLUMNS = frozenset({"alternateDomains"})
 # Not in every tenant document (absent in the clone's results so far): never reported as drift or missing.
-UNREPORTED_COLUMNS = frozenset({"accountSubtype"})
+# ``campaignsTimeoutInHours`` (Maximum scan Duration): accepted from the v2 queries since 2026-12-30 (CO-0895) and not missed while the
+# saved queries do not select it yet (docs/75).
+MAX_SCAN_COLUMN = "campaignsTimeoutInHours"
+MAX_SCAN_HOURS_LIMIT = 10_000
+UNREPORTED_COLUMNS = frozenset({"accountSubtype", MAX_SCAN_COLUMN})
 # Known and deliberately not stored (the Leonardo export's allow-list has no such field).
 IGNORED_COLUMNS = frozenset({"leakedCredentialsSettings.spyCloudSettings",
                              "leakedCredentialsSettings.spyCloudSettings.enabled"})
@@ -132,7 +136,7 @@ def v2_key(column: str) -> str:
 
 
 V2_KINDS: dict[str, str] = {v2_key(column): kind for column, kind in V2_COLUMNS.items()}
-KNOWN_COLUMNS_V2 = KNOWN_COLUMNS | frozenset(V2_COLUMNS) | frozenset(V2_LICENSE_COLUMNS)
+KNOWN_COLUMNS_V2 = KNOWN_COLUMNS | frozenset(V2_COLUMNS) | frozenset(V2_LICENSE_COLUMNS) | {MAX_SCAN_COLUMN}
 
 
 @dataclass(frozen=True, slots=True)
@@ -305,8 +309,12 @@ EXPECTED_REDASH_PATHS_V2: dict[str, frozenset[str]] = {
     **EXPECTED_REDASH_PATHS, **{path: EXPECTED_PATHS[path] for path in V2_LICENSE_COLUMNS}}
 
 
-def expected_paths(query_id: int = QUERY_ID) -> dict[str, frozenset[str]]:
-    return EXPECTED_REDASH_PATHS_V2 if profile_for(query_id).row_schema == ROW_SCHEMA_V2 else EXPECTED_REDASH_PATHS
+def expected_paths(query_id: int = QUERY_ID, rows: Iterable[Mapping[str, Any]] = ()) -> dict[str, frozenset[str]]:
+    """The row paths of this query for the drift check. ``rows``: with Maximum scan Duration in them, that path is expected as well."""
+    expected = EXPECTED_REDASH_PATHS_V2 if profile_for(query_id).row_schema == ROW_SCHEMA_V2 else EXPECTED_REDASH_PATHS
+    if any(MAX_SCAN_COLUMN in row for row in rows):
+        return {**expected, MAX_SCAN_COLUMN: EXPECTED_PATHS[MAX_SCAN_COLUMN]}
+    return expected
 
 
 @dataclass(frozen=True, slots=True)
@@ -441,7 +449,10 @@ def _build_row(raw: Mapping[str, Any], profile: QueryProfile | None = None,
         if v2_profile and column in V2_LICENSE_COLUMNS:
             license_[column[len(_LICENSE_PREFIX):]] = _v2_value(V2_LICENSE_COLUMNS[column], value)
             continue
-        if column in DATE_COLUMNS:
+        if column == MAX_SCAN_COLUMN:  # hours; feeds the v1 row, so ``minimize_row`` keeps it as ``campaigns_timeout_hours``
+            if type(value) not in (int, float) or not 0 <= value <= MAX_SCAN_HOURS_LIMIT:
+                continue  # unknown for this tenant; a display value never refuses the copy that the duplicate check needs
+        elif column in DATE_COLUMNS:
             value = parse_timestamp_ms(value)
         elif column in INT_COLUMNS:
             value = _whole_number(value)

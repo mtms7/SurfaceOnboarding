@@ -243,9 +243,9 @@ class VmModeTests(CardBase):
         for name, page in pages.items():
             self.assertIn("role='progressbar'", page, name)
             self.assertIn("http-equiv='refresh'", page, name)
-            self.assertIn("see the status above", self.card(page), name)
-            self.assertNotIn("127.0.0.1", page, name)
-            self.assertNotIn("<form", self.card(page), name)
+            self.assertIn("Run in progress", page, name)
+            for wrong in ("Production readiness", "Create locked", "Create blocked", "chip-bad'>Blocked", "127.0.0.1", "Onboard in production</button>"):
+                self.assertNotIn(wrong, page, name)
 
     def test_desktop_does_not_show_the_vm_text(self):
         for name, page in self.pages().items():

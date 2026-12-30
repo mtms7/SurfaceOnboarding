@@ -40,14 +40,19 @@ class FakeSalesforce:
     def __init__(self, row: dict, latency: float = 0.0) -> None:
         self.row, self.latency = row, latency
         self.queries: list[str] = []
+        self.running = self.most_at_once = 0
         self.lock = threading.Lock()
 
     def __call__(self, args, label=None):
         query = args[args.index("--query") + 1]
         with self.lock:
             self.queries.append(query)
+            self.running += 1
+            self.most_at_once = max(self.most_at_once, self.running)
         if self.latency:
             time.sleep(self.latency)
+        with self.lock:
+            self.running -= 1
         if "FROM DealHub_Subscription__c" in query:
             return {"status": 0, "result": {"records": list(DEALHUB)}}
         if "FROM Customer_Onboarding__c" in query:
@@ -140,9 +145,9 @@ class CoPageReadTests(ReadSpeedCase):
         self.assertEqual(fake.count("DealHub_Subscription__c"), 0)
 
     def test_co_row_and_dealhub_reads_overlap(self):
-        fake, handler, elapsed = self._page(RENEWAL_ROW, latency=LATENCY)
+        fake, handler, _elapsed = self._page(RENEWAL_ROW, latency=LATENCY)
         self.assertEqual(len(fake.queries), 2)
-        self.assertLess(elapsed, 2 * LATENCY * 0.9)  # sequential would be at least 2 x latency
+        self.assertEqual(fake.most_at_once, 2)  # the overlap itself: a stopwatch limit failed on a busy PC (2026-12-30)
 
     def test_read_error_keeps_todays_unavailable_outcome(self):
         def failing(args, label=None):

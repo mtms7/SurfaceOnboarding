@@ -35,6 +35,8 @@ them back with the next release that knows the route. After a PC rollback, send 
 Both sides always move together. An older VM refuses the whole records copy when it holds an approval of a route it does not know, so do not
 start a CO of a new route before the VM is on the new release, and do not roll back only the VM.
 
+From r56 on, one more thing for a rollback to r55: when the column of docs/75 was added in Redash, remove it first, or the r55 collectors stop.
+
 ## Data: what is the same and from where
 
 | Data | PC | VM |

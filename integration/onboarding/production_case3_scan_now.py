@@ -36,8 +36,8 @@ TEXT = {
     VERIFIED: "Scan started by the run (row menu \"Scan now\") and read back as running.",
     ALREADY: "A scan was already running when the run checked; nothing was clicked.",
 }
-ACTION_TEXT = ("No scan was confirmed by the run. In BackOffice open the tenant's row menu and click \"Scan now\" "
-               "(once), then check the row shows the scan running.")
+ACTION_TEXT = ("No scan was confirmed by the run. In BackOffice look at the tenant's row first: only when no scan is running or "
+               "finished, open its row menu, click \"Scan now\" once and check that the row shows the scan running.")
 
 
 def started(row: Mapping[str, Any] | None) -> bool:
