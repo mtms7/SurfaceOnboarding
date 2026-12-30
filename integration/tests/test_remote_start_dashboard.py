@@ -342,7 +342,8 @@ class VmRequestRouteTests(snap.SnapshotDashboardCase):
             self.assertNotIn("your PC", html)
             self.assertNotIn("Runs on your PC", html)
         self.assertIn("Onboarding requested at", waiting)
-        self.assertIn("starting (within 20 seconds)", waiting)
+        self.assertIn("Starting (within 20 seconds)", waiting)
+        self.assertNotIn(PATH, waiting)  # the status card replaces the button while the click is on its way
 
 
 class StartScriptTests(unittest.TestCase):

@@ -72,11 +72,29 @@ function Test-RunActive {
         Where-Object { $_.CommandLine -match 'attended_ce_only_playwright\.py' -and $_.CommandLine -match '--production-' }).Count -gt 0
 }
 
+function Test-StartPending {
+    # A click on the VM is answered by the dashboard itself for about a minute before the runner exists. On 2026-12-30 a release
+    # restarted the dashboard in that minute and the start was lost. Accepted less than 5 minutes ago and not answered yet = wait.
+    $inbox = Join-Path $root 'integration\remote-start-inbox.json'
+    $log = Join-Path $root 'integration\remote-start-log.jsonl'
+    if (-not (Test-Path -LiteralPath $inbox)) { return $false }
+    try { $last = @((Get-Content -LiteralPath $inbox -Raw | ConvertFrom-Json).seen)[-1] } catch { return $false }
+    if (-not $last) { return $false }
+    $accepted = [datetime]::MinValue
+    $style = [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal'
+    if (-not [datetime]::TryParse([string]$last.accepted_at, [Globalization.CultureInfo]::InvariantCulture, $style, [ref]$accepted)) { return $false }
+    if (((Get-Date).ToUniversalTime() - $accepted).TotalMinutes -gt 5) { return $false }
+    if (-not (Test-Path -LiteralPath $log)) { return $true }
+    $stamp = $accepted.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+    return @(Get-Content -LiteralPath $log -Tail 20 | Where-Object { $_.Contains($stamp) -and $_.Contains([string]$last.co_reference) }).Count -eq 0
+}
+
 function Test-OwnDashboard($Process) { return $Process.CommandLine -and $Process.CommandLine.Replace('/', '\').ToLowerInvariant().Contains($dashboardScript.ToLowerInvariant()) }
 
 function Assert-Ready {
     if (-not (Test-Path -LiteralPath $PythonPath -PathType Leaf)) { throw "Python was not found at $PythonPath. Pass -PythonPath. Nothing was changed." }
     if (Test-RunActive) { throw 'A production run is working. Wait until it ends, then run this again. Nothing was changed.' }
+    if (Test-StartPending) { throw 'An onboarding that was clicked on the VM is being started right now. Try again in 5 minutes. Nothing was changed.' }
     $dirty = Invoke-Git (@('status', '--porcelain', '--') + $codePaths)
     if ($dirty.Exit -ne 0) { throw 'Git could not read the checkout. Nothing was changed.' }
     if ($dirty.Out) { throw "Code files have uncommitted changes, so this is not a release. Nothing was changed:`n$($dirty.Out)" }
@@ -129,7 +147,7 @@ function Stop-Dashboard {
     $old = Get-Dashboard
     if (-not $old) { return }
     if (-not (Test-OwnDashboard $old)) { throw "Port $Port changed hands (PID $($old.ProcessId)). Nothing was changed." }
-    if (Test-RunActive) { throw 'A production run has just started. Wait until it ends, then run this again. Nothing was changed.' }
+    if ((Test-RunActive) -or (Test-StartPending)) { throw 'A production run has just started. Wait until it ends, then run this again. Nothing was changed.' }
     Stop-Process -Id $old.ProcessId -Confirm:$false
     Write-Host "Dashboard PID $($old.ProcessId) stopped; the watchdog starts it again (up to $WaitSeconds s)."
 }

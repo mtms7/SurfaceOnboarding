@@ -21,7 +21,7 @@ menu says "Restart needed" when the files on disk are newer than the running das
 | Side | Check | Update | Rollback |
 |---|---|---|---|
 | PC | `tools/pc_release.ps1 -Mode Status` | `-Mode Activate -Commit <commit> -Code <fingerprint>` | `-Mode Rollback` |
-| VM | `_step48_newvm_r54.sh check` | `stage`, then `activate` | `rollback` |
+| VM | `_stepNN_newvm_rNN.sh check` | `stage`, then `activate` | `rollback` |
 
 The PC script copies the data files first (`%USERPROFILE%\.surface-onboarding\pc-releases\`), only moves the checkout forward or back to the
 saved commit, keeps local notes, refuses during a production run, and lets the watchdog restart the dashboard. A step that fails puts the
@@ -46,7 +46,29 @@ start a CO of a new route before the VM is on the new release, and do not roll b
 
 So an onboarding started from the VM shows its result on the VM after the next hourly copy, up to one hour later.
 
-## Next release: every admin and super admin starts onboardings from the VM (owner decision 2026-12-30)
+## Next release: the onboarding runs completely on the VM (owner request 2026-12-30)
+
+> "this should run completely in 192.168.35.200 the VM so if im log from off my laptop this should whitout issues"
+
+This replaces the "own PC" plan below, which was chosen before: with the run on the VM, nobody needs a PC set up. BackOffice has no API or
+token, so the run still needs a browser and a person who signs in with SSO and MFA. The browser moves to the VM and the person sees it
+inside the dashboard page; after the sign-in the laptop can be switched off.
+
+Already on this VM: Salesforce (the owner's session, in memory, `surface-sf-login`) and the hourly production copy. The old rule "no browser
+on the VM" (docs/34, 36, 40) was about `workato-opa-01`, which shared the server with the Workato agent; this VM does not.
+
+1. **Check the server** (`_check_vm_can_run_onboardings.sh`, read-only): can it reach BackOffice, and what is not installed.
+2. **Browser on the VM:** Chrome in a virtual screen, its own system user, profile in memory only, removed after each run.
+3. **The window in the page:** shown only to the signed-in person who started the run, through the same nginx and sign-in, no new port, no
+   clipboard or file transfer, no recording, closed after the sign-in or 15 minutes.
+4. **Runner on Linux:** the Windows-only parts (docs/54 C2, C3), the full suite on the VM, then a read-only rehearsal.
+5. **Records and approvals on the VM:** they move from the PC once, so that only one machine can approve and create.
+6. **Who:** first the owner; then every enabled super admin and operator, each with their own sign-in.
+
+Needs before it goes live: the owner's go, and an answer from SecOps on a signed-in BackOffice browser on this server (docs/55 part 1). Until
+then the PC runs the create and the VM shows it live.
+
+## Earlier plan, replaced: each admin on their own PC (owner decision 2026-12-30)
 
 > "the point is me, and any other admin and super admin user can run an onboarding from the 192.168.35.200"
 

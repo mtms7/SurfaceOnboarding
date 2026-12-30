@@ -82,6 +82,7 @@ STATUS_TEXT = {
 
 # Reason code -> one plain sentence for the page (never free text from an exception).
 GATE_TEXT = {
+    "create_not_verified": "The create was sent, but the tenant could not be confirmed.",
     # Case 3 primary user (2026-11-06)
     "no_verified_case3_create": "There is no verified Case 3 or Surface-only create for this CO.",
     "primary_user_running": "The primary-user step is already running for this CO: nothing new was started. Its progress "

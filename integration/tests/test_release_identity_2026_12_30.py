@@ -109,6 +109,22 @@ class VmStepTests(unittest.TestCase):
         self.assertIsNone(re.search(r"r5[0-2]|workato", code.lower()))
 
 
+    def test_step49_moves_only_between_r54_and_r55_and_runs_the_status_tests(self):
+        folder = REPO / "integration" / "deployment" / "vm_pilot"
+        raw = (folder / "_step49_newvm_r55.sh").read_bytes()
+        self.assertNotIn(b"\r", raw)
+        code = "\n".join(line for line in raw.decode("utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#"))
+        for text in ("RFROM=$OPT/app-r54-2c231c3", "RTO=$OPT/app-r55-__TREE__", "grep -q '^OK' /tmp/r55-suite.txt",
+                     "test_remote_run_status_2026_12_30"):
+            self.assertIn(text, code)
+        self.assertIsNone(re.search(r"r5[0-3]|step48|workato", code.lower()))
+
+    def test_the_vm_run_check_changes_nothing(self):
+        code = (REPO / "integration" / "deployment" / "vm_pilot" / "_check_vm_can_run_onboardings.sh").read_bytes()
+        self.assertNotIn(b"\r", code)
+        self.assertIsNone(re.search(rb"sudo |install |systemctl|rm |tee |curl[^\n]*(-d|--data|-X)|>[^/&]*(etc|opt|var)", code.split(b"set -u")[1]))
+
+
 class ReleaseDataTests(unittest.TestCase):
     """A rollback must not leave an approvals file the older release refuses, and no approval may be lost."""
 

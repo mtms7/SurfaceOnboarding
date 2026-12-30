@@ -233,6 +233,20 @@ class VmModeTests(CardBase):
             self.assertNotIn("Open this CO on my PC", card, name)
             self.assertNotIn("Onboarding runs from the desktop dashboard", card, name)
 
+    def test_a_working_run_shows_its_bar_and_no_button_on_the_vm_review_page(self):
+        # Owner report 2026-12-30 (CO-0920): the VM page had no progress bar and pointed at the PC.
+        run = {"co": "CO-0780", "state": "running", "since": "2026-12-30T20:26:08Z", "code": "", "route": "case_2_new_ce_only", "percent": 5,
+               "steps": ["active", "pending", "pending", "pending", "pending"], "checks": [], "answers": "", "at": "2026-12-30T20:27:00Z",
+               "silent": False}
+        with patch.object(dashboard, "_remote_run", return_value=run), patch.object(dashboard, "vm_remote_start_enabled", return_value=True):
+            pages = self.pages(vm=True)
+        for name, page in pages.items():
+            self.assertIn("role='progressbar'", page, name)
+            self.assertIn("http-equiv='refresh'", page, name)
+            self.assertIn("see the status above", self.card(page), name)
+            self.assertNotIn("127.0.0.1", page, name)
+            self.assertNotIn("<form", self.card(page), name)
+
     def test_desktop_does_not_show_the_vm_text(self):
         for name, page in self.pages().items():
             self.assertNotIn("Onboarding runs from the desktop dashboard", self.card(page), name)

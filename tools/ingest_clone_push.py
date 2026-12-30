@@ -332,14 +332,24 @@ def ingest_records(raw: bytes, key: bytes, state_dir: str | os.PathLike[str]) ->
 
 def poll_remote_start(raw: bytes, key: bytes, state_dir: str | os.PathLike[str]) -> str:
     """The PC's signed poll (docs/62): ``remote-start CO-x <nonce> <expires>`` once per owner request, else ``none``. Only the poll
-    file is accepted; it carries no data and creates no snapshot."""
+    file is accepted; it creates no snapshot. It may carry the PC's run status (fixed words, checked field by field; 2026-12-30)."""
     from integration.onboarding import remote_start
 
     bundle = vs.verify_bundle(raw, key)
     _refuse_future(bundle)
     if set(bundle.files) != {vs.REMOTE_POLL_FILE}:
         raise PushRefused("poll_bundle_has_other_files")
-    return remote_start.deliver(state_dir, datetime.now(timezone.utc))
+    now = datetime.now(timezone.utc)
+    try:
+        body = json.loads(bundle.files[vs.REMOTE_POLL_FILE].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        body = None
+    if isinstance(body, dict):
+        remote_start.receive_run(state_dir, body.get("run"), now)
+        if body.get("status_only") is True:
+            remote_start._record_poll(Path(state_dir), now)  # noqa: SLF001 - same feature
+            return "none"
+    return remote_start.deliver(state_dir, now)
 
 
 def _terminate(signum, frame):  # noqa: ARG001 - lets the ``finally`` cleanup run on SIGTERM / SSH hangup

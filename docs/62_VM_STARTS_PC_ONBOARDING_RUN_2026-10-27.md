@@ -69,7 +69,19 @@ duplicate, an earlier attempt, a used or expired approval, a US / IL region, a n
 Another CO with an open approval is a note beside the button, because the VM's copy can be one hour old. On the PC, the one-click flow runs
 the duplicate and earlier-attempt gates before it records an approval, so a refused CO no longer blocks the others.
 
-Still open: a refusal on the PC after the click is not shown on the VM.
+## Live status on the VM (r55, owner report 2026-12-30, CO-0920)
+
+The owner clicked on the VM and "nothing happened": a release restarted the PC dashboard 15 seconds after the click, a second click was
+refused by the 15-minute pause, and the progress bar existed only on `127.0.0.1:8012`. Now:
+
+* The PC sends its status with the same signed poll (`remote_run_status.py`): CO, state, result code, route, step states, percent, check
+  codes. Fixed words and numbers only; the VM checks every field and writes the labels itself. No new key, port or program.
+* The CO page on the VM shows it from the click to the result and refreshes itself: requested, checking, the progress bar with the
+  sign-in hint, done, stopped, or the PC's reason for a refusal. While a run is open there is no button, on any CO.
+* After a refusal the CO can be started again at once. The cap of 3 clicks per hour stays.
+* A start that a restart cut off is reported once as `interrupted` and never repeated by itself.
+* `tools/pc_release.ps1` does not restart the dashboard while a click is being answered.
+* The PC polls every 6 s while something is open, else every 20 s. No news for 3 minutes is shown as "No news", never as running.
 
 ## Not done / limits
 

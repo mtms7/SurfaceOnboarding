@@ -46,6 +46,7 @@ from integration.onboarding import production_approval
 from integration.onboarding import production_views
 from integration.onboarding import release_identity
 from integration.onboarding import production_create_ui as create_ui
+from integration.onboarding import remote_run_status
 from integration.onboarding import remote_start
 from integration.onboarding import case3_followup
 from integration.onboarding import surface_renewal_followup
@@ -8111,6 +8112,10 @@ def _desktop_onboard_link_html(reference: str) -> str:
             "</p>")  # a plain link, not a button-styled control: the production view keeps no controls (LayoutTests)
 
 
+def _remote_run_refresh(reference: str) -> str:
+    return "<meta http-equiv='refresh' content='6'>" if _remote_run_open(reference) else ""
+
+
 def page_detail_production(reference: str, row: dict[str, str | None], match: dict[str, Any], country: str | None = None) -> str:
     """The production view of a CO page (GET only: no form, no button, no write): one verdict, one table (docs/50)."""
     account = row.get("Account_Name__c")
@@ -8140,7 +8145,9 @@ def page_detail_production(reference: str, row: dict[str, str | None], match: di
         production_views.apply_own_onboarding(guide, own + (" " + detail + "." if detail else ""))
     remote = _remote_start_html(reference, row) if vm_mode() else ""
     remote_chip = ""
-    if vm_mode() and not remote and not own:
+    run_html = _remote_run_html(reference) if vm_mode() else ""
+    if vm_mode() and not remote and not own and not (run_html and _remote_run_problem(reference) is not None) \
+            and not _remote_run_open(reference):
         problem = remote_start_problem(reference, row)
         if problem in ("already_created", "ids_present") and guide["verdict"] in ("onboarded", "onboarded_review"):
             pass  # the banner already says the CO is onboarded: nothing is left to start or to explain
@@ -8157,13 +8164,13 @@ def page_detail_production(reference: str, row: dict[str, str | None], match: di
     remote_card = ("<section class='card' aria-labelledby='co-remote-title'><div class='card-head'><h2 id='co-remote-title' "
                    "class='pill'>Onboard in production</h2>" + remote_chip + "</div>"
                    + remote + "</section>") if remote else ""
-    main_html = ("<a class='crumb' href='" + escape(_QUEUE_BACK.get()) + "'>&larr; Onboarding</a>" + header + _ce_domains_head(row) + remote_card
+    main_html = ("<a class='crumb' href='" + escape(_QUEUE_BACK.get()) + "'>&larr; Onboarding</a>" + header + _ce_domains_head(row) + run_html + remote_card
                  + _production_create_html(reference, row)
                  + _production_guide_html(guide, match))
     progress = _production_run_progress(reference)
     refresh = ("<meta http-equiv='refresh' content='5'>"
                if progress is not None and not progress["done"] and not progress["failed"] else "") or _dry_run_refresh(reference) \
-        or _primary_user_refresh(reference) or _operator_edit_refresh(reference)
+        or _primary_user_refresh(reference) or _operator_edit_refresh(reference) or _remote_run_refresh(reference)
     return _app_shell(reference + " production", main_html, active="prod_onboarding", env="prod", refresh=refresh)
 
 
@@ -9043,9 +9050,24 @@ REMOTE_START_REFUSAL_TEXT = {
     "not_the_owner": "Only the owner account can start a production onboarding from this server. Ask the owner to start it.",
     "remote_start_not_enabled": "Starting an onboarding from this server is switched off. Use the dashboard on the PC.",
     "store_unavailable": "The request could not be saved on this server. Nothing was started.",
+    "onboarding_working": "Another onboarding is working right now, and only one can run at a time. Wait until it ends.",
     "invalid_request": "The request did not match a CO. Nothing was started.",
 }
-_REMOTE_START_CHIPS = {"already_created": ("chip-ok", "Already created"), "ids_present": ("chip-ok", "Already onboarded"),
+# What the onboarding PC answered (2026-12-30), where the create gate's own words (``create_ui.gate_text``) do not fit this page.
+REMOTE_RUN_ANSWER_TEXT = {
+    "interrupted": "The onboarding PC was restarted while it was checking this CO, so the start was lost.",
+    "start_failed": "The onboarding PC could not finish its checks.",
+    "revision_changed": "The CO was changed in Salesforce after this page read it. Wait for the next data refresh, look at the CO again, "
+                        "then start it.",
+    "salesforce_unavailable": "The onboarding PC could not read the CO from Salesforce in time. Try again.",
+    "owner_not_recognised": "The onboarding PC does not accept this account as the owner.",
+    "wrong_requester": "The onboarding PC does not accept this account as the owner.",
+    "expired": "The onboarding PC received the request too late (after 5 minutes). Try again.",
+    "rate_limited": "The onboarding PC already took three starts in the last hour. Try again later.",
+    "runner_ended_without_a_record": "The BackOffice window closed or the sign-in was not finished in time.",
+}
+_REMOTE_START_CHIPS = {"onboarding_working": ("chip-warn", "Run in progress"),
+                       "already_created": ("chip-ok", "Already created"), "ids_present": ("chip-ok", "Already onboarded"),
                        "not_approved": ("chip-warn", "Not approved"), "route_not_supported": ("chip-warn", "No automated route"),
                        "subdomains_not_supported": ("chip-warn", "No automated route"),
                        "networks_not_supported": ("chip-warn", "No automated route"),
@@ -9075,6 +9097,106 @@ def _remote_start_reason_html(reference: str, row: Any, code: str) -> tuple[str,
             _chip(*_REMOTE_START_CHIPS.get(code, ("chip-warn", "Not available"))))
 
 
+def _remote_run_labels(route: str) -> tuple[str, ...]:
+    from integration.onboarding import surface_renewal_followup
+    if route == production_approval.SURFACE_RENEWAL_ROUTE:
+        return surface_renewal_followup.PROGRESS_STEPS
+    if route == SURFACE_ENGINE:
+        return case3_followup.SURFACE_NEW_PROGRESS_STEPS
+    return case3_followup.PROGRESS_STEPS if route == CASE3_ENGINE else create_ui.PROGRESS_STEPS
+
+
+def _remote_run(reference: str) -> dict[str, Any] | None:
+    """The run status the PC sent for ``reference`` (docs/62), or None. A click that the PC has not answered yet wins over an older
+    status, so the page never shows the previous refusal as the answer to a new click."""
+    folder = state_paths.state_dir()
+    if not vm_mode() or folder is None or not vm_remote_start_enabled():
+        return None
+    now = production_now()
+    run = remote_run_status.load(folder, now)
+    run = run if run is not None and run["co"] == reference else None
+    request = remote_start._read_request(Path(folder))  # noqa: SLF001 - same module family
+    if (request is not None and request["co_reference"] == reference and (run is None or run["answers"] != request["requested_at"])
+            and remote_run_status.parse(request["expires_at"]) > now):  # type: ignore[operator]
+        return {"state": "sent" if request.get("delivered_at") else "requested", "requested_at": request["requested_at"]}
+    return run
+
+
+def _remote_run_problem(reference: str) -> str | None:
+    """Why the live status alone closes the button: a run is open (one at a time), or this CO's run got past its create. The records
+    copy says the same later, up to an hour after the run."""
+    folder = state_paths.state_dir()
+    if not vm_mode() or folder is None:
+        return None
+    run = remote_run_status.load(folder, production_now())
+    if run is None:
+        return None
+    if run["state"] == "running" or (run["state"] == "checking" and not run["silent"]):
+        return "onboarding_working" if run["co"] == reference or not run["silent"] else None
+    if run["co"] != reference:
+        return None
+    return {"done": "already_created", "stopped": "prior_attempt_needs_review"}.get(run["state"])
+
+
+def _remote_run_open(reference: str) -> bool:
+    """True while the page should refresh itself: a click or a run that is still moving."""
+    run = _remote_run(reference)
+    return run is not None and (run["state"] in ("requested", "sent")
+                                or (run["state"] in remote_run_status.OPEN_STATES and not run["silent"]))
+
+
+def _remote_run_html(reference: str) -> str:
+    """The live status card on the VM: from the click to the result, without a visit to the PC dashboard (owner report 2026-12-30)."""
+    run = _remote_run(reference)
+    if run is None:
+        return ""
+
+    def note_card(chip: tuple[str, str], head: str, *notes: str) -> str:
+        return ("<section class='card' aria-labelledby='co-run-title'><div class='card-head'><h2 id='co-run-title' class='pill'>"
+                "Onboarding status</h2>" + _chip(*chip) + "</div><p class='lede'>" + escape(head) + "</p>"
+                + "".join("<p class='note'>" + text + "</p>" for text in notes) + "</section>")
+
+    state = run["state"]
+    if state in ("requested", "sent"):
+        at = escape(str(run["requested_at"])[11:16])
+        return note_card(("chip-warn", "Starting"), "Onboarding requested at " + at + " UTC",
+                         "Starting (within 20 seconds)." if state == "requested" else "Received. Waiting for the first answer.",
+                         "This page refreshes itself.")
+    last_news = escape(str(run["at"])[11:16])
+    if state == "checking":
+        if run["silent"]:
+            return note_card(("chip-warn", "No news"), "No answer since " + str(run["at"])[11:16] + " UTC",
+                             "The onboarding PC stopped answering while it checked this CO. Look for an open BackOffice window there "
+                             "before you start it again.")
+        return note_card(("chip-warn", "Checking"), "Checking the CO before BackOffice opens",
+                         "Salesforce, the approval and the duplicate rules are checked again. This takes about a minute.",
+                         "Next: the BackOffice window opens on the onboarding PC for your SSO and MFA. This page refreshes itself.")
+    if state == "refused":
+        code = run["code"]
+        text = REMOTE_RUN_ANSWER_TEXT.get(code) or create_ui.gate_text(code)
+        return note_card(("chip-bad", "Not started"), text, "Nothing was created. Answer of " + escape(str(run["since"])[11:16])
+                         + " UTC. Code: <code>" + escape(code) + "</code>")
+    labels = _remote_run_labels(run["route"])
+    steps = list(zip(labels, run["steps"])) if len(labels) == len(run["steps"]) else []
+    events = [{"step": step, "outcome": outcome} for step, outcome in run["checks"]]
+    renewal = run["route"] == production_approval.SURFACE_RENEWAL_ROUTE
+    current = next((label for label, value in steps if value in ("active", "failed")), "")
+    html = create_ui.progress_card_html({
+        "steps": steps, "percent": run["percent"], "done": state == "done", "failed": run["code"] or None,
+        "current": "tenant created and verified, Salesforce updated" if state == "done" and not renewal else current,
+        "checks": [] if renewal else run_progress.production_create_checks(events, running=state == "running")})
+    if state == "stopped":
+        extra = "The create was already sent. Check the tenant in BackOffice first; this CO is never started twice automatically."
+    elif run["silent"]:
+        extra = ("No news from the onboarding PC since " + last_news + " UTC. The run may still be working there: look at the BackOffice "
+                 "window, and do not start this CO again.")
+    elif state == "running" and run["steps"][:1] == ["active"] and not any(step == "pcr_signed_in" for step, _outcome in run["checks"]):
+        extra = "The BackOffice window is open on the onboarding PC: sign in there with SSO and MFA (within 15 minutes)."
+    else:
+        extra = "" if state == "done" else "This page refreshes itself."
+    return html + ("<p class='note'>" + extra + "</p>" if extra else "")
+
+
 def _remote_start_html(reference: str, row: Any) -> str:
     """The VM button that asks the owner's PC to start the guarded create (docs/62). Only when switched on and the CO is eligible.
 
@@ -9083,16 +9205,8 @@ def _remote_start_html(reference: str, row: Any) -> str:
             or remote_start_problem(reference, row) is not None):
         return ""
     note = ""
-    folder = state_paths.state_dir()
-    request = remote_start._read_request(Path(folder)) if folder is not None else None  # noqa: SLF001 - same module family
-    if request is not None and request["co_reference"] == reference:
-        now = production_now()
-        expires = remote_start._parse(request["expires_at"])  # noqa: SLF001
-        if expires is not None and expires > now:
-            note = ("<p class='note'>Onboarding requested at " + escape(str(request["requested_at"])[11:16]) + " UTC; "
-                    + ("started at " + escape(str(request["delivered_at"])[11:16]) + " UTC: sign in with SSO and MFA in the "
-                       "BackOffice window." if request.get("delivered_at") else "starting (within 20 seconds).")
-                    + "</p>")
+    if _remote_run_open(reference):  # the status card is there instead; a second click could only be refused
+        return ""
     if (create_ui._row_route(row) in production_approval.NAME_BOUND_ROUTES  # noqa: SLF001
             and tenant_name_decision.needs_confirmation(" ".join(str(row.get("Account_Name__c") or "").split()).rstrip(". "))):
         note = ("<p class='note'>The account name is over 40 characters: confirm the short tenant name on the PC dashboard first, or "
@@ -9149,12 +9263,15 @@ def _co_ready_card(reference: str, row: dict[str, str | None] | None, *, match: 
     # SSO, MFA, every gate) still runs only on the desktop dashboard. Nothing is posted or started from the VM.
     desktop_url = DESKTOP_DASHBOARD_ADDRESS + "/onboard/" + quote(reference, safe="")
     remote_html = _remote_start_html(reference, row) if vm else ""
-    problem = remote_start_problem(reference, row) if vm and not remote_html else None
+    run_open = vm and not remote_html and _remote_run_open(reference)
+    problem = remote_start_problem(reference, row) if vm and not remote_html and not run_open else None
     where = ("<p class='lede'>Onboarding runs from the desktop dashboard</p><p class='note'>Desktop address: <code>"
              + escape(DESKTOP_DASHBOARD_ADDRESS) + "</code></p><p><a class='btn' href='" + escape(desktop_url, quote=True)
              + "' target='_blank' rel='noopener noreferrer'>Open this CO on my PC</a></p>") if vm else ""
     if remote_html:  # owner report 2026-12-18: with the VM button on, the card offers plain onboarding only (as the old VM did)
         where = remote_html
+    elif run_open:
+        where = "<p class='lede'>This onboarding is working: see the status above.</p>"
     elif problem is not None or (vm and vm_remote_start_enabled()):  # 2026-12-30 (CO-0920): the real reason, as on the CO page
         where = _remote_start_reason_html(reference, row, problem or "not_the_owner")[0]
     rows = "".join(_check_item(item["label"], escape(item["detail"]), _chip(*production_views.CHECK_CHIPS[item["status"]]))
@@ -9165,7 +9282,8 @@ def _co_ready_card(reference: str, row: dict[str, str | None] | None, *, match: 
         phase, text = "ready", "Approved in Salesforce and every check passed: click Onboard in production."  # one-click flow
     if phase_out is not None:  # the page header shows the same phase as this card (owner report 2026-11-05, CO-0839)
         phase_out["phase"] = phase
-    return ("<section class='card onboard-card' aria-labelledby='co-ready-title'><div class='card-head'>"
+    return ((_remote_run_html(reference) if vm else "")
+            + "<section class='card onboard-card' aria-labelledby='co-ready-title'><div class='card-head'>"
             "<h2 id='co-ready-title' class='pill'>Production readiness</h2>" + _chip(*CREATE_PHASE_CHIPS[phase])
             + "</div>" + where + "<ol class='checks'>" + rows + "</ol><p class='note'>" + escape(text) + "</p></section>")
 
@@ -9545,7 +9663,7 @@ def page_onboard_review(summary: dict[str, Any], extras: dict[str, Any], notice:
             + _kv_grid(facts, frozenset({"Source revision"})) + "</section>" + checks_card + sheet + approval_card + record_card
             + "</details>")
     return _app_shell("Review " + ref, main, active="prod_onboarding",
-                      refresh=_dry_run_refresh(ref) or _primary_user_refresh(ref) or _operator_edit_refresh(ref))
+                      refresh=_dry_run_refresh(ref) or _primary_user_refresh(ref) or _operator_edit_refresh(ref) or _remote_run_refresh(ref))
 
 
 # "superseded" (2026-10-30): an early-activation approval replaces a live one (CO-0801); without it /prod/approvals failed.
@@ -10073,6 +10191,9 @@ def remote_start_problem(reference: str, row: Any) -> str | None:
             subdomains = ()
         if subdomains:
             return "subdomains_not_supported"
+    live = _remote_run_problem(reference)
+    if live is not None:
+        return live
     from tools import issue_production_approval as issuer_tool  # the SAME row rule the PC applies when it records the approval
 
     problem = issuer_tool.eligibility_problem(row, reference)
@@ -10185,6 +10306,21 @@ def _production_sessions_enabled() -> bool:
     return os.environ.get(create_ui.SESSIONS_ENV) == "1"
 
 
+def _newest_run_status() -> dict[str, Any] | None:
+    """The newest create or renewal that THIS PC dashboard started, as the words-only status the VM page shows (docs/62)."""
+    with _PRODUCTION_RUNS_LOCK:
+        newest = max(((run["since"], reference, run.get("route")) for reference, run in PRODUCTION_RUNS.items()), default=None,
+                     key=lambda item: item[0])
+    if newest is None:
+        return None
+    since, reference, route = newest
+    progress = _production_run_progress_steps(reference)
+    if progress is None:
+        return None
+    return remote_run_status.from_progress(reference, since, route or CE_ENGINE, progress,
+                                           run_progress.read_milestones(attended_runner.PROGRESS_PATH, reference, since))
+
+
 def start_remote_start_worker() -> Any:
     """The PC poller thread, or None. Needs the remote-start switch, a complete configuration AND the production-sessions switch."""
     config = remote_start.PcConfig.from_env(os.environ)
@@ -10192,7 +10328,7 @@ def start_remote_start_worker() -> Any:
         return None
     folder = state_paths.state_dir()
     return remote_start.start_worker(config, folder if folder is not None else Path(__file__).resolve().parents[1] / "integration",
-                                     _start_remote_create, _remote_poll_ssh)
+                                     _start_remote_create, _remote_poll_ssh, newest_run=_newest_run_status)
 
 
 def _remote_poll_ssh(argv: list, data: bytes) -> tuple:

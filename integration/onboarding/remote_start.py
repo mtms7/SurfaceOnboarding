@@ -9,6 +9,7 @@ The VM page can ask the owner's PC to start the guarded production create for ON
 * PC side: ``Inbox.accept`` refuses expired, replayed, over-long-lived and over-rate requests; the dashboard then runs the SAME
   ``create_ui.handle_create_post`` as the "Onboard in production" button (every gate), with the owner as operator. SSO and MFA stay
   a human step in the BackOffice window.
+* Status (2026-12-30): the same poll carries the PC's answer and the progress of the run (``remote_run_status``: fixed words only).
 
 Stdlib only; no secret or credential is read or logged here (the HMAC key is passed as bytes by the caller).
 """
@@ -26,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Mapping
 
+from . import remote_run_status as run_status
 from . import vm_snapshot as vs
 
 REQUEST_FILE = "remote-start-request.json"
@@ -47,6 +49,8 @@ OWNER_ENV = "SURFACE_ONBOARDING_REMOTE_START_OWNER"  # VM side: the ONE e-mail a
 HOST_ENV = "SURFACE_REMOTE_START_VM_HOST"
 USER_ENV = "SURFACE_REMOTE_START_VM_USER"
 POLL_SECONDS = 20
+OPEN_POLL_SECONDS = 6  # while a request is being answered or a run is working, so the VM page follows it
+REFUSED_BY_PC = "refused_by_pc"  # VM request log: the PC started nothing for that request, so it does not hold its CO back
 # Set for the runner child of a REMOTE start only (the launcher forwards SURFACE_ONBOARDING_PRODUCTION_* names): the runner then uses a
 # brand-new temporary browser profile, so BackOffice must ask for SSO and MFA (owner decision 2026-10-27, docs/62 G9).
 FRESH_SIGNIN_ENV = "SURFACE_ONBOARDING_PRODUCTION_FRESH_SIGNIN"
@@ -138,7 +142,8 @@ def _log(state_dir: Path, co: object, operator: object, now: datetime, result: s
         return False
 
 
-def _recent_requests(state_dir: Path, now: datetime) -> list[tuple[str, datetime]]:
+def _logged_requests(state_dir: Path, now: datetime, result: str) -> list[tuple[str, datetime]]:
+    """``(CO, time of the request)`` of the log lines with this result, last hour."""
     found: list[tuple[str, datetime]] = []
     try:
         lines = (state_dir / REQUEST_LOG).read_text(encoding="utf-8").splitlines()
@@ -150,7 +155,7 @@ def _recent_requests(state_dir: Path, now: datetime) -> list[tuple[str, datetime
         except ValueError:
             continue
         moment = _parse(item.get("requested_at")) if isinstance(item, dict) else None
-        if moment is not None and item.get("result") == "requested" and now - moment < timedelta(hours=1):
+        if moment is not None and item.get("result") == result and now - moment < timedelta(hours=1):
             found.append((str(item.get("co_reference")), moment))
     return found
 
@@ -160,6 +165,21 @@ def _record_poll(state_dir: Path, now: datetime) -> None:
         _write_json(state_dir / LAST_POLL_FILE, {"at": _stamp(now)})
     except OSError:
         pass  # the VM then reports the PC as not connected (fail closed); the poll itself still gets its answer
+
+
+def receive_run(state_dir: str | os.PathLike[str], raw: object, now: datetime) -> None:
+    """Keep the status that came with a verified poll. A refusal of the current request is also logged, so the CO can be tried again."""
+    run = run_status.clean(raw)
+    if run is None:
+        return
+    folder = Path(state_dir)
+    request = _read_request(folder)
+    answers = request is not None and run["request"] == request["nonce"] and run["co"] == request["co_reference"]
+    if not run_status.save(folder, run, request["requested_at"] if answers else "", now) or not answers or run["state"] != "refused":
+        return
+    moment = _parse(request["requested_at"])  # type: ignore[index]
+    if (run["co"], moment) not in _logged_requests(folder, now, REFUSED_BY_PC):
+        _log(folder, run["co"], request["requested_by"], moment, REFUSED_BY_PC)  # type: ignore[index, arg-type]
 
 
 def pc_connected(state_dir: str | os.PathLike[str], now: datetime) -> bool:
@@ -195,10 +215,12 @@ def request_remote_start(state_dir: str | os.PathLike[str], co_reference: object
     if pending is not None and pending.get("delivered_at") is None and _parse(pending["expires_at"]) > now:
         _log(folder, co_reference, operator, now, "request_pending")
         return "request_pending", None
-    recent = _recent_requests(folder, now)
+    recent = _logged_requests(folder, now, "requested")
+    refused = _logged_requests(folder, now, REFUSED_BY_PC)  # the PC answered "no" and nothing started (owner report 2026-12-30)
     # A request the PC never collected started nothing, so it does not hold its own CO back (it still counts for the hourly cap).
     uncollected = (pending["co_reference"], _parse(pending["requested_at"])) if pending and pending.get("delivered_at") is None else None
-    if any(co == co_reference and now - moment < SAME_CO_COOL_DOWN and (co, moment) != uncollected for co, moment in recent):
+    if any(co == co_reference and now - moment < SAME_CO_COOL_DOWN and (co, moment) != uncollected
+           and (co, moment) not in refused for co, moment in recent):
         _log(folder, co_reference, operator, now, "too_soon")
         return "too_soon", None
     if len(recent) >= MAX_PER_HOUR:
@@ -235,8 +257,10 @@ def deliver(state_dir: str | os.PathLike[str], now: datetime) -> str:
     return f"remote-start {request['co_reference']} {request['nonce']} {request['expires_at']} {request['requested_by']} {request['revision']}"
 
 
-def build_poll_bundle(key: bytes, now: datetime) -> bytes:
-    return vs.build_bundle({vs.REMOTE_POLL_FILE: json.dumps({"poll": 1}).encode("utf-8")}, key, vs.REMOTE_POLL_PRODUCER, now)
+def build_poll_bundle(key: bytes, now: datetime, run: dict | None = None, status_only: bool = False) -> bytes:
+    """``run``: the status for the VM page. ``status_only``: the VM hands out no request in reply (the PC is busy with one)."""
+    body = {"poll": 1, **({"run": run} if run is not None else {}), **({"status_only": True} if status_only else {})}
+    return vs.build_bundle({vs.REMOTE_POLL_FILE: json.dumps(body).encode("utf-8")}, key, vs.REMOTE_POLL_PRODUCER, now)
 
 
 # ----- PC side -------------------------------------------------------------------------------------------------------------
@@ -330,13 +354,14 @@ class PcConfig:
 SshRunner = Callable[[list, bytes], tuple]
 
 
-def poll_once(config: PcConfig, ssh: SshRunner, now: datetime) -> RemoteRequest | None:
+def poll_once(config: PcConfig, ssh: SshRunner, now: datetime, run: dict | None = None,
+              status_only: bool = False) -> RemoteRequest | None:
     """One poll of the VM over the restricted forced-command key. ``None`` for no request, any error or any unexpected reply."""
     try:
         key = vs.load_key(config.hmac_key)
         argv = ["ssh", "-T", "-i", config.push_key, "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
                 "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=15", f"{config.user}@{config.host}", "clone-push"]
-        code, out = ssh(argv, build_poll_bundle(key, now))
+        code, out = ssh(argv, build_poll_bundle(key, now, run, status_only))
     except (OSError, vs.SnapshotError, ValueError):  # the runner (tools/, the dashboard) turns process errors into OSError
         return None
     if code != 0:
@@ -361,44 +386,80 @@ def _run_log(state_dir: str | os.PathLike[str], co: str, word: str, now: datetim
 
 
 def process(config: PcConfig, inbox: Inbox, ssh: SshRunner, now: datetime, start: Callable[[str, str, str], str],
-            state_dir: str | os.PathLike[str]) -> str:
+            state_dir: str | os.PathLike[str], reporter: run_status.Reporter | None = None) -> str:
     """One PC tick: poll the VM, accept the request (expiry, replay, rate), start the run, log the result word.
 
     ``start(co_reference, operator, revision)`` is the dashboard's own create path (the same gates as the button) and returns its code.
     Returns ``idle`` when there was no request, else the refusal or result word."""
-    request = poll_once(config, ssh, now)
+    reporter = reporter or run_status.Reporter()
+    request = poll_once(config, ssh, now, reporter.current())
     if request is None:
         return "idle"
+    co, nonce = request.co_reference, request.nonce
     if request.requested_by.casefold() != config.operator.casefold():  # only the configured owner may ask (the VM checks it too)
-        _run_log(state_dir, request.co_reference, "wrong_requester", now)
+        _run_log(state_dir, co, "wrong_requester", now)
+        reporter.answered(co, nonce, "wrong_requester", now)
         return "wrong_requester"
     refusal = inbox.accept(request, now)
     if refusal is not None:
-        _run_log(state_dir, request.co_reference, refusal, now)
+        _run_log(state_dir, co, refusal, now)
+        if refusal != "replay":  # a repeated line says nothing about the run it started
+            reporter.answered(co, nonce, refusal, now)
         return refusal
+    poll_once(config, ssh, now, reporter.checking(co, nonce, now), status_only=True)  # the checks take about a minute: said at once
     try:
         word = start(request.co_reference, config.operator, request.revision)
     except Exception:  # noqa: BLE001 - a crashing start must never kill the poller or leak a traceback
         word = "start_failed"
     word = word if isinstance(word, str) and _WORD.fullmatch(word) else "unexpected_result"
-    _run_log(state_dir, request.co_reference, word, now)
+    _run_log(state_dir, co, word, now)
+    reporter.answered(co, nonce, word, now)
     return word
 
 
+def pending_start(state_dir: str | os.PathLike[str], now: datetime) -> tuple[str, str, datetime] | None:
+    """``(CO, nonce, accepted at)`` of a request that this PC accepted in the last hour and never answered, else None. Used after a
+    restart: on 2026-12-30 a release restarted the dashboard 15 seconds after a click, and nobody was told."""
+    seen = Inbox(state_dir)._load()
+    accepted = _parse(seen[-1].get("accepted_at")) if seen else None
+    co = seen[-1].get("co_reference") if seen else None
+    if accepted is None or not isinstance(co, str) or not _REFERENCE.fullmatch(co) or not timedelta(0) <= now - accepted <= timedelta(hours=1):
+        return None
+    try:
+        lines = (Path(state_dir) / RUN_LOG).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and item.get("co_reference") == co and item.get("at") == _stamp(accepted):
+            return None
+    return co, seen[-1]["nonce"], accepted
+
+
 def start_worker(config: PcConfig | None, state_dir: str | os.PathLike[str], start: Callable[[str, str, str], str],
-                 ssh: SshRunner | None = None, interval: float = POLL_SECONDS) -> threading.Thread | None:
+                 ssh: SshRunner | None = None, interval: float = POLL_SECONDS,
+                 newest_run: Callable[[], dict | None] | None = None) -> threading.Thread | None:
     """The PC dashboard's background poller. ``None`` (nothing starts) unless the configuration is complete and enabled."""
     if config is None or ssh is None:  # the ssh runner comes from the dashboard (tools/): no process execution here
         return None
     inbox = Inbox(state_dir)
+    reporter = run_status.Reporter(newest_run)
+    started = datetime.now(timezone.utc)
+    lost = pending_start(state_dir, started)
+    if lost is not None:  # the dashboard was stopped while it answered this request: say so on the VM, never repeat it by itself
+        _run_log(state_dir, lost[0], "interrupted", lost[2])
+        reporter.answered(lost[0], lost[1], "interrupted", started)
 
     def loop() -> None:
         while True:
             try:
-                process(config, inbox, ssh, datetime.now(timezone.utc), start, state_dir)
+                process(config, inbox, ssh, datetime.now(timezone.utc), start, state_dir, reporter)
             except Exception:  # noqa: BLE001 - keep polling
                 pass
-            time.sleep(interval)
+            time.sleep(min(interval, OPEN_POLL_SECONDS) if reporter.is_open() else interval)
 
     thread = threading.Thread(target=loop, name="remote-start-poller", daemon=True)
     thread.start()
