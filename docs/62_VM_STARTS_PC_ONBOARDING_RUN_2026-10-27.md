@@ -73,4 +73,7 @@ remote start opens its own new Chrome window and closes it at the end, instead o
 ## Turning it on and off
 
 * PC on: restart the dashboard with `-Restart -ProductionSessions -RemoteStart`. Off: restart without `-RemoteStart`.
+* PC automatic restarts (2026-12-28, CO-0913): the watchdog keeps remote start on only when its task is registered with
+  `register_attended_dashboard_task.ps1 -Mode Production -RemoteStart -RemoteStartOperator <VM sign-in>`.
+* VM (from r51): a click while the PC has not polled for 3 minutes is refused as `pc_offline`; no request is written.
 * VM on: `_step28d_vm_remote_start_switch.sh on <owner-email>`. Off: `off` (removes the unit drop-in and restarts the dashboard).

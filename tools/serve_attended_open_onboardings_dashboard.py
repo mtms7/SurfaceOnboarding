@@ -59,6 +59,7 @@ from integration.onboarding import run_progress
 from integration.onboarding import users_file
 from integration.onboarding import accounts
 from integration.onboarding import vm_snapshot
+from integration.onboarding import viewer_view
 from integration.onboarding.state_paths import state_file
 from integration.onboarding.dev_onboarded import dev_onboarded_evidence, dev_status
 from integration.onboarding.production_approval import STATE_FILE_NAME as PRODUCTION_APPROVAL_FILE
@@ -2622,6 +2623,47 @@ COMPLETION_DURATIONS_QUERY = (
 REJECTED_TOTAL_QUERY = (
     "SELECT COUNT(Id) n FROM Customer_Onboarding__c WHERE Onboarding_Approval_Status__c = 'Rejected'"
 )
+# The viewer page's "Done" list (docs/72, owner go 2026-12-28): one fixed read-only query, run only by the VM refresher.
+COMPLETED_LIST_QUERY = (
+    "SELECT Id, Name, Account_Name__c, Onboarding_Product__c, Onboarding_Type__c, Completed_Time_Stamp__c "
+    "FROM Customer_Onboarding__c WHERE Onboarding_Stage__c = 'Onboarding Completed' "
+    f"AND Completed_Time_Stamp__c = LAST_N_DAYS:{viewer_view.DONE_DAYS_ALL} "
+    f"ORDER BY Completed_Time_Stamp__c DESC LIMIT {viewer_view.COMPLETED_LIMIT}"
+)
+
+
+def completed_onboardings() -> list[dict[str, str]]:
+    """The recently completed COs for the viewer page. One bad row makes the read unavailable (never a shorter list)."""
+    rows = []
+    for record in _aggregate_records(COMPLETED_LIST_QUERY):
+        if not isinstance(record, dict):
+            raise ReadUnavailable()
+        try:
+            rows.append(viewer_view.clean_row({
+                "co": record.get("Name"), "account": record.get("Account_Name__c"),
+                "product": record.get("Onboarding_Product__c"), "type": record.get("Onboarding_Type__c"),
+                "completed_at": viewer_view.utc_stamp(record.get("Completed_Time_Stamp__c")), "record_id": record.get("Id")}))
+        except ValueError:
+            raise ReadUnavailable() from None
+    return rows
+
+
+def salesforce_record_ids(references: tuple[str, ...]) -> dict[str, str]:
+    """The Salesforce record ID per CO (for the viewer page's link), one batched read-only query."""
+    if not references:
+        return {}
+    if any(not REFERENCE.fullmatch(reference) for reference in references):
+        raise ReadUnavailable()
+    ids: dict[str, str] = {}
+    for record in _aggregate_records("SELECT Id, Name FROM Customer_Onboarding__c WHERE Name IN ("
+                                     + ", ".join(f"'{reference}'" for reference in references) + ")"):
+        reference = record.get("Name") if isinstance(record, dict) else None
+        value = viewer_view.valid_record_id(record.get("Id")) if isinstance(record, dict) else ""
+        if reference in references and value:
+            ids[str(reference)] = value
+    return ids
+
+
 _history_lock = Lock()
 # (monotonic time, history or None for a cached failure)
 _history_cache: tuple[float, "ClosedHistory | None"] | None = None
@@ -5459,8 +5501,9 @@ PENTERA_CSS = (
     "details.tm-more>summary{cursor:pointer;color:var(--muted);font-size:12px;width:max-content}"
     "details.tm-more[open]>summary{margin-bottom:4px}"
     ".tm-src{margin:4px 0 14px}.tm-facts{margin:4px 0 8px;font-size:12px}.tm-facts>b{display:block;margin:0 0 2px}"
-    ".tenants-min dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 12px;margin:0;font-size:12px}"
-    ".tenants-min dt{color:var(--muted);font-size:12px}.tenants-min dd{margin:0;white-space:normal;overflow-wrap:anywhere}"
+    ".tenants-min dl,.tm-tenant dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 12px;margin:0;font-size:12px}"
+    ".tenants-min dt,.tm-tenant dt{color:var(--muted);font-size:12px}"
+    ".tenants-min dd,.tm-tenant dd{margin:0;white-space:normal;overflow-wrap:anywhere}"
     ".tm-bar,.tm-filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin:0 0 10px}"
     ".tm-search{display:flex;gap:6px;margin:0}.tm-search input{width:260px;max-width:100%;padding:6px 10px;"
     "border:1px solid var(--line);border-radius:6px;font:inherit;background:#fff}"
@@ -5763,6 +5806,8 @@ def _nav_icon(key: str) -> str:
 def _app_shell(title: str, main_html: str, refresh: str = "", active: str = "", wide: bool = False,
                env: str = "") -> str:
     """Wrap a page in the Pentera-styled shell (navy sidebar + light canvas, environment bar and pill)."""
+    if _viewer_request.get():
+        return viewer_shell(title, main_html, active)  # a viewer never gets the operator menu or search, whatever the page
     env = env if env in ("dev", "prod") else ENV_BY_ACTIVE.get(active, "tools")
 
     def nav(href: str, label: str, key: str) -> str:
@@ -5775,8 +5820,9 @@ def _app_shell(title: str, main_html: str, refresh: str = "", active: str = "", 
     groups = "".join(
         "<nav class='navgroup " + key + "' aria-label='" + escape(head.title(), quote=True) + "'>"
         + ("" if key == "prod" else "<div class='navhead'>" + escape(head) + "</div>")
-        + "".join(nav(*link) for link in (links + (admin_links if key == "tools" else ()))) + "</nav>"
-        for key, head, note, links in NAV_GROUPS if not (vm_mode() and key == "tools"))
+        + "".join(nav(*link) for link in ((() if vm_mode() and key == "tools" else links)
+                                          + (admin_links if key == "tools" else ()))) + "</nav>"
+        for key, head, note, links in NAV_GROUPS if not (vm_mode() and key == "tools" and not admin_links))
     # Owner decision 2026-10-19: production is live, so the Leonardo (Dev) group is not shown. Its pages stay reachable only
     # by typing the URL; nothing links to them.
     return (
@@ -5795,11 +5841,39 @@ def _app_shell(title: str, main_html: str, refresh: str = "", active: str = "", 
     )
 
 
+VIEWER_CSS = (  # the status text wraps instead of pushing the last columns out of the page
+    ".tbl-wrap .chip{white-space:normal}.tbl-wrap table.dense td{white-space:normal}.tbl-wrap table.dense td.stick{white-space:nowrap}"
+    ".tbl-wrap table.dense th{white-space:normal;vertical-align:bottom}.tbl-wrap td.status{min-width:215px}"
+    ".tbl-wrap td.tm-tenant{min-width:330px}.tbl-wrap .tm-tenant code{white-space:nowrap}"  # a tenant ID stays on one line
+    ".tbl-wrap{max-height:none}.tbl-wrap td.stick .sub{display:block}form.start-row{margin:0 0 14px}")
+
+
+VIEWER_NAV = (("/", "Onboarding", "viewer", "prod_onboarding"),
+              (viewer_view.TENANTS_PATH, "Tenants", "viewer_tenants", "prod_tenants"),
+              (viewer_view.APPROVALS_PATH, "Approvals", "viewer_approvals", "prod_approvals"))
+
+
+def viewer_shell(title: str, main_html: str, active: str = "") -> str:
+    """The frame of every viewer page (docs/72): three menu items, the account panel, no operator menu, search or banner."""
+    menu = "".join("<a href='" + href + "'" + (" class='active' aria-current='page'" if active == key else "") + ">"
+                   + _nav_icon(icon) + "<span>" + label + "</span></a>" for href, label, key, icon in VIEWER_NAV)
+    return (
+        "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>" + escape(title) + "</title><style>" + PENTERA_CSS + SNAPSHOT_BANNER_CSS + VIEWER_CSS + "</style></head><body>"
+        "<div class='envbar tools' aria-hidden='true'></div><div class='shell'>"
+        "<aside class='side'><a class='brand-block' href='/' aria-label='Pentera Surface Onboarding home'>"
+        "<span class='brand'><b>PENTERA</b><i></i></span><span class='brand-sub'>Surface Onboarding</span></a>"
+        "<nav class='navgroup prod' aria-label='Main'>" + menu + "</nav><div class='side-spacer'></div>"
+        + _operator_block(active) + "</aside>"
+        "<main class='wide'><div class='envrow'><span class='envpill tools'>VIEW ONLY</span></div>" + vm_strip_actions(main_html)
+        + "</main></div></body></html>")
+
+
 def _admin_nav_links() -> tuple[tuple[str, str, str], ...]:
-    """Users (admins only) under Administration; desktop only."""
-    if vm_mode():
-        return ()
+    """Users (admins only) under Administration; on the VM only for its super admin (owner request 2026-12-29)."""
     operator = _current_operator.get()
+    if vm_mode():
+        return ((ADMIN_USERS_PATH, "Users", "admin_users"),) if vm_users_admin(operator) else ()
     role = desktop_role(operator) if operator and (local_accounts_mode() or desktop_users() is not None) else None
     return ((ADMIN_USERS_PATH, "Users", "admin_users"),) if is_admin_role(role) else ()
 
@@ -5841,6 +5915,9 @@ def _operator_block(active: str = "") -> str:
                   else "") + ">Change password</a>") if local_accounts_mode() else ""
         actions = ("<div class='acct-actions'>" + change + "<form method='post' action='/logout'><button type='submit'>"
                    "Sign out</button></form></div>")
+    if _viewer_request.get():
+        foot = "View only"
+        actions = actions.replace("read-only, through your SSH tunnel", "Read-only access")
     rows = "<div class='acct-row'><span>Signed in as</span><b>" + escape(operator) + "</b></div>"
     if role_text:
         rows += "<div class='acct-row'><span>Role</span><b>" + escape(role_text) + "</b></div>"
@@ -8886,6 +8963,8 @@ DESKTOP_DASHBOARD_ADDRESS = "http://127.0.0.1:8012"
 REMOTE_START_REFUSAL_TEXT = {
     "too_soon": "Onboarding was not started: this CO was started less than 15 minutes ago. Try again after that.",
     "request_pending": "Onboarding was not started: another start is still in progress. Wait a minute and try again.",
+    "pc_offline": "Onboarding was not started: the onboarding PC is not connected, so nothing was requested. Check that the PC is on "
+                  "and its dashboard was started with remote start, then try again.",
     "rate_limited": "Onboarding was not started: three starts in the last hour. Try again later.",
 }
 
@@ -9455,6 +9534,8 @@ _login_lock = Lock()
 _dashboard_sessions: dict[str, tuple[float, str]] = {}  # token -> (expiry, operator)
 _login_attempt: dict[str, Any] = {}  # token, process, started
 _current_operator: contextvars.ContextVar[str] = contextvars.ContextVar("current_operator", default="")
+# True while a request of a VM account with the viewer role is answered (docs/72); set on every VM GET, for every role.
+_viewer_request: contextvars.ContextVar[bool] = contextvars.ContextVar("viewer_request", default=False)
 LOGIN_REASON_TEXT = {
     "login_cancelled_or_failed": "The Salesforce sign-in was cancelled or did not finish. Nothing was changed.",
     "login_timeout": "The Salesforce sign-in was not completed within 10 minutes.",
@@ -11203,6 +11284,9 @@ def vm_strip_actions(html: str) -> str:
         # signed-in user's hash in the encrypted account store; no onboarding action). Every other POST form still goes.
         kept += re.findall(r"<form method='post' action='" + re.escape(ACCOUNT_PASSWORD_PATH) + r"' class='stack-form'>.*?</form>",
                            html, re.DOTALL)
+        if vm_users_admin(_current_operator.get()):  # the Users page forms, rendered for the VM's super admin only (2026-12-29)
+            kept += re.findall(r"<form method='post' action='" + re.escape(ADMIN_USERS_CHANGE_PATH) + r"'[^<>]*>.*?</form>",
+                               html, re.DOTALL)
     for index, form in enumerate(kept):
         html = html.replace(form, "\x00REMOTE" + str(index) + "\x00", 1)
     html = _EMPTY_MENU.sub("", _REFRESH_FORM.sub("", _POST_FORM.sub("", html)))
@@ -11220,6 +11304,204 @@ def page_vm_unavailable() -> str:
               "published since it appeared.")
     return _app_shell(title, "<div class='page-head'><h1>" + title + "</h1></div><section class='card'><p>" + detail
                       + "</p></section>")
+
+
+# --- Viewer pages (docs/72, owner go 2026-12-28) ---
+# A viewer sees "/" (next, in progress, done), "/co/CO-x" for a CO in those lists and, since the owner's request of 2026-12-29,
+# "/prod/tenants" (search) and "/prod/approvals". Everything else is refused in Handler._viewer_get, before any operator page code
+# runs. The last two share only the address with the operator pages: integration/onboarding/viewer_view.py decides and renders all
+# four, the functions here only collect the facts for it. Primary users, comments, alternate and e-mail domains, tenant and
+# approval IDs are never passed on.
+VIEWER_RECORDS_MARKER = "records-push-high-water.json"  # tools/ingest_clone_push.py RECORDS_HIGH_WATER_NAME
+
+
+def _viewer_records() -> tuple[bool, dict[str, tuple[str, str]]]:
+    """(readable, {CO: (record code, UTC stamp)}) from the dashboard's create records; one bad record makes all unreadable."""
+    parent = production_records_parent()
+    try:
+        if not (parent / create_ui.records.RECORDS_SUBDIR).is_dir():
+            return False, {}
+        histories: dict[str, list[dict[str, Any]]] = {}
+        for path in create_ui.records.list_records(parent):
+            record = create_ui.records.load(path)
+            histories.setdefault(record["co_reference"], []).append(record)
+        found = {}
+        for reference, history in histories.items():
+            status = create_ui.co_status(history)
+            if status["code"] == create_ui.CREATED_VERIFIED:
+                code = viewer_view.RECORD_VERIFIED
+                at = max(r["recorded_at"] for r in history if r.get("outcome") == "readback_verified")
+            else:
+                at = history[-1]["recorded_at"]
+                code = (viewer_view.RECORD_UNCONFIRMED if status["blocking"]
+                        else viewer_view.RECORD_STOPPED if history[-1].get("outcome") == "refused" else viewer_view.RECORD_NONE)
+            found[reference] = (code, str(at))
+        return True, found
+    except Exception:  # noqa: BLE001 - unreadable is shown as unavailable, never as "no record"
+        return False, {}
+
+
+def _viewer_clone_time() -> datetime | None:
+    status = _clone_status()
+    return viewer_view.parse_stamp(status.get("captured_at"))
+
+
+def _viewer_records_time() -> datetime | None:
+    folder = state_paths.state_dir()
+    if folder is None:
+        return None
+    try:
+        return viewer_view.parse_stamp(json.loads((Path(folder) / VIEWER_RECORDS_MARKER).read_text(encoding="utf-8"))["created_at"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _viewer_checks(rows: list[tuple[str, str, str]]) -> dict[str, tuple[str, dict[str, Any]]]:
+    """{CO: (production check code, match)} for (CO, product, type) rows, through the same cached match as the operator queue."""
+    stamp = _match_stamp()
+    for reference, product, kind in rows:
+        prefetch_display_read(production_match_display, reference, product, kind, stamp)
+    deadline = monotonic() + QUEUE_MATCH_WAIT_SECONDS
+    checks = {}
+    for reference, product, kind in rows:
+        match, pending = _match_of_nowait(reference, product, kind, stamp, deadline)
+        checks[reference] = (viewer_view.CHECKING if pending else str(production_views.production_check(match)["code"]), match)
+    return checks
+
+
+def viewer_facts(only: str = "", done_days: int = viewer_view.DONE_DAYS_ALL) -> tuple[list[viewer_view.CoFacts], viewer_view.Sources]:
+    """The facts behind the viewer pages: the open queue plus the recently completed COs. ``only`` limits it to one CO."""
+    now = production_now()
+    try:
+        data = viewer_view.parse_data(_snapshot_json(vm_snapshot.VIEWER_DATA_FILE))
+    except ReadUnavailable:  # not published yet (the first refresh after the release writes it)
+        data = viewer_view.parse_data(None)
+    try:
+        queue = queue_source_rows()
+        queue_ok = True
+    except ReadUnavailable:
+        queue, queue_ok = [], False
+    since = (now.date() - timedelta(days=done_days)).isoformat()
+    completed = {row["co"]: row for row in data["rows"] or [] if row["completed_at"][:10] >= since and only in ("", row["co"])}
+    open_rows = [row for row in queue if row["Name"] not in completed and only in ("", row["Name"])]
+    records_ok, recorded = _viewer_records()
+    parent = production_records_parent()
+    wanted = [(str(row["Name"]), row.get("Onboarding_Product__c") or "", row.get("Onboarding_Type__c") or "") for row in open_rows]
+    wanted += [(row["co"], row["product"], row["type"]) for row in completed.values()]
+    checks = _viewer_checks(wanted)
+
+    def common(reference: str, product: str, kind: str) -> dict[str, Any]:
+        row = {"Onboarding_Product__c": product, "Onboarding_Type__c": kind}
+        code, at = recorded.get(reference, (viewer_view.RECORD_NONE, "")) if records_ok else (viewer_view.RECORD_UNAVAILABLE, "")
+        verified = code == viewer_view.RECORD_VERIFIED
+        written = ("written_verified", "already_present")
+        return {"co": reference, "product": product, "kind": kind, "check": checks[reference][0], "record": code, "record_at": at,
+                "route": route_for(row) is not None or create_ui._row_route(row) is not None,
+                "renewal": "renewal" in kind.casefold(),
+                "uuid_written": verified and (create_ui.last_uuid_write(parent, reference) == "written_verified"
+                                              or case3_followup._last(parent, reference, "ids") in written),
+                "stage_read_back": (case3_followup.last_stage(parent, reference) or create_ui.last_verified_stage(parent, reference)
+                                    or "") if verified else ""}
+
+    facts = []
+    for row in open_rows:
+        reference, product, kind = str(row["Name"]), row.get("Onboarding_Product__c") or "", row.get("Onboarding_Type__c") or ""
+        try:  # one CO at a time: a CO without published details loses only its own dates
+            term = _snapshot_subscription_summaries((reference,))[reference]
+        except ReadUnavailable:
+            term = {"Subscription_Start": "", "Subscription_End": ""}
+        start, end = (value if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value) else ""
+                      for value in (term["Subscription_Start"], term["Subscription_End"]))
+        coverage = production_views.renewal_coverage(checks[reference][1], end) if "renewal" in kind.casefold() else None
+        facts.append(viewer_view.CoFacts(
+            account=row.get("Account__r.Name") or "", stage=row.get("Onboarding_Stage__c") or "",
+            approval=row.get("Onboarding_Approval_Status__c") or "", start=start,
+            renewed=bool(coverage and coverage["state"] == "renewed"), record_id=data["record_ids"].get(reference, ""),
+            **common(reference, product, kind)))
+    for row in completed.values():
+        facts.append(viewer_view.CoFacts(
+            account=row["account"], stage=viewer_view.COMPLETED_STAGE, completed_at=row["completed_at"], record_id=row["record_id"],
+            **common(row["co"], row["product"], row["type"])))
+    return facts, viewer_view.Sources(
+        now=now, salesforce_at=data["queue_read_at"], tenants_at=_viewer_clone_time(), records_at=_viewer_records_time(),
+        completed_at=data["read_at"], queue_ok=queue_ok, completed_ok=data["rows"] is not None, stale_hours=snapshot_stale_hours())
+
+
+def viewer_overview_page(query: Mapping[str, Any]) -> str:
+    done_days = viewer_view.DONE_DAYS_ALL if query.get("done", [""])[0] == str(viewer_view.DONE_DAYS_ALL) else viewer_view.DONE_DAYS
+    facts, sources = viewer_facts(done_days=done_days)
+    return viewer_shell("Onboarding overview", viewer_view.render_overview(
+        facts, sources, days_before=ONBOARD_DAYS_BEFORE_START, query=query.get("q", [""])[0], done_days=done_days), "viewer")
+
+
+def viewer_co_page(reference: str) -> str | None:
+    """The page of one CO in the viewer lists, or None when it is not in them."""
+    facts, sources = viewer_facts(only=reference)
+    if not facts:
+        return None
+    return viewer_shell(reference, viewer_view.render_co(facts[0], sources, days_before=ONBOARD_DAYS_BEFORE_START), "viewer")
+
+
+def viewer_tenants_page(query: Mapping[str, Any]) -> str:
+    """The tenant search over the same EU and US copies as the operator's Tenants page (each region fails alone)."""
+    now = production_now()
+    text = viewer_view.clean_query(query.get("q", [""])[0])
+    searching = len(text) >= viewer_view.TENANT_SEARCH_MIN
+    regions, tenants, live = [], [], _audit_live_by_uuid() if searching else {}
+    for region in TENANT_REGIONS:
+        payload, _reason, _captured = _tenant_region_load(region, now)
+        if payload is None:
+            regions.append(viewer_view.RegionFacts(region, False))
+            continue
+        items = payload.get("tenants") or []
+        regions.append(viewer_view.RegionFacts(
+            region, True, len(items), viewer_view.parse_stamp(payload.get("captured_at")),
+            timedelta(seconds=int(payload.get("age_seconds", 0) or 0)) > INVENTORY_STALE_AFTER))
+        for tenant in items if searching else ():
+            licence, scan = tenant.get("license") or {}, tenant.get("scan") or {}
+            extra = tenant.get("v2") if isinstance(tenant.get("v2"), dict) else {}
+            present, spycloud = extra.get("primary_user_present"), tenant.get("spycloud_enabled")
+            alternates, duration = tenant.get("alternate_domains"), _inventory_duration(scan.get("duration_ms"))
+            checked = live.get(str(tenant.get("account_uuid") or "").strip().lower()) or {}
+            facts = viewer_view.TenantFacts(
+                name=str(tenant.get("account_name") or ""), region=region, domain=str(tenant.get("account_domain") or ""),
+                licence=str(licence.get("type") or ""), start=_inventory_sort_date(licence.get("start_date")),
+                end=_inventory_sort_date(licence.get("expiration_date")), scan_at=str(scan.get("last_recon_scan_utc") or ""),
+                scan_status=str(scan.get("status") or ""), primary_user=present if isinstance(present, bool) else None,
+                state="Deleted" if tenant.get("is_deleted") else "Enabled" if tenant.get("enabled") else "Disabled",
+                tenant_id=str(tenant.get("id") or ""), has_uuid=bool(tenant.get("account_uuid")), quota=_inventory_quota(licence),
+                alternates=tuple(str(item) for item in alternates) if isinstance(alternates, list) else (),
+                interval=str(tenant.get("scanning_interval") or "").replace("_", " ").casefold(),
+                spycloud=spycloud if isinstance(spycloud, bool) else None, scan_duration=duration,
+                live_status=str(checked.get("status") or ""), live_at=str(checked.get("at") or ""))
+            if viewer_view.tenant_matches(facts, text):
+                tenants.append(facts)
+    return viewer_shell("Tenants", viewer_view.render_tenants(tenants, regions, query=text), "viewer_tenants")
+
+
+VIEWER_ROUTE_LABELS = {**ENGINE_LABELS, "surface_renewal": "Surface renewal"}
+
+
+def viewer_approvals_page(query: Mapping[str, Any]) -> str:
+    """The create approvals (display copy of the snapshot). A CO is a link only when the viewer has a page for it."""
+    listing = production_views.list_approvals(approvals_read_path(), production_now(), missing_is_unavailable=_state_not_published())
+    names = production_views.customer_names_by_co(production_records_parent())
+    listed: dict[str, str] = {}
+    try:
+        listed = {row["co"]: row["account"] for row in
+                  viewer_view.parse_data(_snapshot_json(vm_snapshot.VIEWER_DATA_FILE))["rows"] or []}
+    except ReadUnavailable:
+        pass
+    try:
+        listed.update({str(row["Name"]): row.get("Account__r.Name") or "" for row in queue_source_rows()})
+    except ReadUnavailable:
+        pass
+    approvals = [viewer_view.ApprovalFacts(
+        co=item["co_reference"], customer=listed.get(item["co_reference"]) or names.get(item["co_reference"], ""),
+        route=VIEWER_ROUTE_LABELS.get(item["route"], "Other"), issued_by=item["issued_by"], issued_at=item["issued_at"],
+        expires_at=item["expires_at"], state=item["state"], listed=item["co_reference"] in listed) for item in listing["items"]]
+    return viewer_shell("Approvals", viewer_view.render_approvals(approvals, state=listing["state"], query=query.get("q", [""])[0]),
+                        "viewer_approvals")
 
 
 def _email_set(env_name: str, file_env_name: str) -> frozenset[str]:
@@ -11396,7 +11678,8 @@ def local_accounts_mode() -> bool:
 # must choose their own at the first sign-in. On the VM this replaces the proxy identity (nginx basic auth / OneLogin):
 # with the switch on, the X-Forwarded-Email header is ignored and the identity is the local session cookie. Only sign-in,
 # change own password and sign-out are accepted; every other POST stays refused for every role (phase 1 read-only VM).
-# Accounts are created on the VM shell with tools/dashboard_accounts.py (hidden prompt), never on a VM page.
+# Accounts are created by the VM's super admin on the Users page (owner request 2026-12-29; before: only on the VM shell with
+# tools/dashboard_accounts.py, which still works). The super admin itself is created only by that tool, never on a page.
 VM_LOCAL_ACCOUNTS_ENV = "SURFACE_ONBOARDING_VM_LOCAL_ACCOUNTS"
 VM_ACCOUNT_POSTS = frozenset({LOCAL_LOGIN_PATH, ACCOUNT_PASSWORD_PATH, "/logout"})
 
@@ -11413,6 +11696,20 @@ def vm_local_role(username: str | None) -> str | None:
     if account is None or account.get("disabled"):
         return None
     return ROLE_OPERATOR if accounts.may_operate(account.get("role")) else ROLE_VIEWER
+
+
+def vm_users_admin(username: str | None) -> bool:
+    """True only for the enabled super admin of the VM's own account store: the one account that may use the Users page there."""
+    if not username or not vm_local_accounts_mode():
+        return False
+    account = local_account(username)
+    return (account is not None and not account.get("disabled") and not account.get("must_change")
+            and account.get("role") == accounts.ROLE_SUPERADMIN)
+
+
+def _account_role(username: str | None) -> str:
+    """The account's own role for the audit log (on the VM ``desktop_role`` does not read the account store)."""
+    return str((local_account(username) or {}).get("role") or "") if vm_local_accounts_mode() else desktop_role(username) or ""
 
 
 def _secure_store_module() -> Any:
@@ -11876,6 +12173,7 @@ ACCOUNT_RESULT_TEXT = {
     "password_unchanged": "The new password must be different from the current one.",
     "store_unavailable": "The encrypted account store could not be written. Nothing was changed.",
 }
+ACCOUNT_ACTIONS = ("add", "role", "reset", "disable", "enable", "remove")
 LOCAL_USERS_RESULT_TEXT = {
     "saved": ("ok", "Saved. The change applies on the person's next click."),
     "already_exists": ("warn", "That username already exists."),
@@ -11893,7 +12191,8 @@ LOCAL_USERS_RESULT_TEXT = {
 }
 ROLE_CHIP = {accounts.ROLE_SUPERADMIN: ("chip-info", "Super admin"), accounts.ROLE_OPERATOR: ("chip-ok", "Operator"),
              accounts.ROLE_VIEWER: ("chip-neutral", "Viewer"), users_file.ROLE_ADMIN: ("chip-info", "Admin")}
-AUDIT_KIND_LABEL = {"sign_in": ("chip-ok", "Sign-in"), "sign_in_failed": ("chip-bad", "Sign-in failed"),
+AUDIT_KIND_LABEL = {"page_view": ("chip-neutral", "Viewer page"), "action_refused": ("chip-warn", "Action refused"),
+                    "sign_in": ("chip-ok", "Sign-in"), "sign_in_failed": ("chip-bad", "Sign-in failed"),
                     "sign_out": ("chip-neutral", "Sign-out"), "account": ("chip-info", "Account"),
                     "action": ("chip-warn", "Action")}
 
@@ -12025,16 +12324,22 @@ def page_local_users(result: str = "", user_filter: str = "", kind_filter: str =
                  "<tr><td><span class='co'>" + escape(row["username"]) + "</span></td><td>" + _role_chip(row["role"])
                  + "</td><td>" + status(row) + "</td><td>" + escape(_ts(row["changed"])) + "</td><td>" + manage(row)
                  + "</td></tr>" for row in rows) + "</tbody></table>")
+    on_vm = vm_mode()  # on the VM a new user is normally a viewer, and the choice that opens the least comes first
+    add_roles = (("viewer", "operator") if on_vm else ("operator", "viewer"))
     add = ("<form method='post' action='" + ADMIN_USERS_CHANGE_PATH + "' class='form-grid'>"
            "<input type='hidden' name='action' value='add'>"
            "<label>Username<input type='text' name='username' required maxlength='32' pattern='[a-z][a-z0-9._\\-]{2,31}' "
            "autocomplete='off' placeholder='e.g. jostrander'></label>"
-           "<label>Role<select name='role'><option value='operator' selected>operator</option>"
-           "<option value='viewer'>viewer</option></select></label>"
+           "<label>Role<select name='role'>" + "".join("<option value='" + role + "'" + (" selected" if index == 0 else "") + ">"
+                                                       + role + "</option>" for index, role in enumerate(add_roles))
+           + "</select></label>"
            "<label>Temporary password<input type='password' name='temporary_password' required minlength='12' "
            "maxlength='128' autocomplete='new-password'></label><button type='submit'>Add user</button></form>"
            "<p class='note'>Give the temporary password to the person directly (not by e-mail). They must choose their own "
-           "password at first sign-in. Usernames: 3-32 lower-case letters, digits, dot, dash or underscore.</p>")
+           "password at first sign-in. Usernames: 3-32 lower-case letters, digits, dot, dash or underscore.</p>"
+           + ("<p class='note'><b>viewer</b>: Onboarding (next, in progress, done), Tenants (search) and Approvals; cannot start or "
+              "change anything. <b>operator</b>: sees every page of this dashboard. Only the owner's account can start an onboarding "
+              "from here.</p>" if on_vm else ""))
     entries = store.read_audit(100, user=user_filter, kind=kind_filter)
     users = sorted({row["username"] for row in rows})
     filters = ("<form method='get' action='" + ADMIN_USERS_PATH + "' class='form-grid'><label>User<select name='user'>"
@@ -12302,6 +12607,7 @@ class Handler(BaseHTTPRequestHandler):
                                 "Sign-in is handled by the single sign-on proxy on this VM, not by the dashboard."); return
             self.vm_email = email
             _current_operator.set(email)
+            _viewer_request.set(role != ROLE_OPERATOR)  # deny by default: anything that is not an operator gets viewer pages
             if local:
                 account = local_account(email) or {}
                 if path == ACCOUNT_PASSWORD_PATH:
@@ -12311,7 +12617,16 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if account.get("must_change"):
                     self.send_redirect(ACCOUNT_PASSWORD_PATH); return
+            if role != ROLE_OPERATOR:  # never falls through to an operator page or to ?refresh=1
+                contextvars.copy_context().run(Handler._viewer_get, self, path); return
+            if local and path == ADMIN_USERS_PATH:
+                if not vm_users_admin(email):
+                    self.send_page(HTTPStatus.FORBIDDEN, page_admin_only()); return
+                query = parse_qs(urlsplit(self.path).query)
+                self.send_page(HTTPStatus.OK, page_local_users(*(query.get(name, [""])[0] for name in ("result", "user", "kind"))))
+                return
         else:
+            _viewer_request.set(False)
             if path == "/login":
                 self._get_login(); return
             operator = dashboard_operator(self.headers.get("Cookie")) if login_required() else ""
@@ -12342,6 +12657,35 @@ class Handler(BaseHTTPRequestHandler):
             clear_display_cache()
         context = contextvars.copy_context()
         context.run(Handler._display_get, self)
+
+    def _viewer_get(self, path: str) -> None:
+        """Every page a viewer can open (docs/72): "/", Tenants, Approvals, "/co/CO-x" for a listed CO; else "not found"."""
+        _display_reads.set(True)
+        user = self.vm_email or ""
+        account = local_account(user) if vm_local_accounts_mode() else None
+        role = str((account or {}).get("role") or ROLE_VIEWER)
+        co = re.fullmatch(r"/co/(CO-[0-9]{4,10})", path)
+        target = co.group(1) if co else ""
+        pages = {"/": viewer_overview_page, viewer_view.TENANTS_PATH: viewer_tenants_page,
+                 viewer_view.APPROVALS_PATH: viewer_approvals_page}
+        shown = "/co" if target else path if path in pages else "(other page)"  # the log never holds typed text
+        try:
+            page = (pages[path](parse_qs(urlsplit(self.path).query)) if path in pages
+                    else viewer_co_page(target) if target else None)
+        except Exception as error:  # noqa: BLE001 - no detail reaches the page or the log, only the error's type
+            sys.stderr.write("viewer page failed: " + type(error).__name__ + "\n")
+            audit("page_view", user, role, shown, target, "unavailable")
+            self.send_page(HTTPStatus.SERVICE_UNAVAILABLE, viewer_shell("Not available", viewer_view.render_message(
+                "Not available right now", "The page could not be built. Try again in a few minutes.")))
+            return
+        if page is None:
+            audit("page_view", user, role, shown, target, "not_found")
+            self.send_page(HTTPStatus.NOT_FOUND, viewer_shell("Not found", viewer_view.render_message(
+                "Not found", "This page does not exist, or the CO is not open and was not completed in the last "
+                + str(viewer_view.DONE_DAYS_ALL) + " days.")))
+            return
+        audit("page_view", user, role, shown, target, "ok")
+        self.send_page(HTTPStatus.OK, page)
 
     def _display_get(self) -> None:
         note_page_activity()
@@ -12533,11 +12877,11 @@ class Handler(BaseHTTPRequestHandler):
                 result = "saved" if save_account_document(document) else "store_unavailable"
             except accounts.AccountError as error:
                 result = str(error)
-        audit("account", operator, desktop_role(operator) or "", "change_own_password", operator, result)
+        audit("account", operator, _account_role(operator), "change_own_password", operator, result)
         self.send_redirect("/" if result == "saved" else ACCOUNT_PASSWORD_PATH + "?result=" + result)
 
     def _post_local_users_change(self, form: Any) -> None:
-        """Super admin only (checked in _do_post): add, role, reset password, disable, enable, remove. Audited."""
+        """Super admin only (checked in _do_post, desktop and VM): add, role, reset password, disable, enable, remove. Audited."""
         by = dashboard_operator(self.headers.get("Cookie")) or ""
         action = exact_form_value(form, "action") or ""
         username = exact_form_value(form, "username") or ""
@@ -12556,6 +12900,7 @@ class Handler(BaseHTTPRequestHandler):
                         accounts.set_role(document, username, role)
                     elif action == "reset":
                         accounts.reset_password(document, username, temporary)
+                        _end_sessions_of(username)  # whoever is signed in with the old password is out
                     elif action in ("disable", "enable"):
                         accounts.set_disabled(document, username, action == "disable")
                         if action == "disable":
@@ -12568,7 +12913,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = "saved" if save_account_document(document) else "store_unavailable"
                 except accounts.AccountError as error:
                     result = str(error)
-        audit("account", by, desktop_role(by) or "", action or "(none)", shown,
+        audit("account", by, _account_role(by), action if action in ACCOUNT_ACTIONS else "(unknown)", shown,
               (result + (" role=" + role if action in ("add", "role") and role in accounts.ROLES else "")))
         self.send_redirect(ADMIN_USERS_PATH + "?result=" + (result if result in LOCAL_USERS_RESULT_TEXT else "unknown_action"))
 
@@ -12885,9 +13230,10 @@ class Handler(BaseHTTPRequestHandler):
         # data, so they keep the cache (owner request 2026-10-28: every Re-check made all pages cold).
         path = urlsplit(self.path).path
         self.display_clear_pending = path in _PER_CO_POSTS
-        if path not in _POSTS_KEEPING_DISPLAY_CACHE and not self.display_clear_pending:
+        clear_now = path not in _POSTS_KEEPING_DISPLAY_CACHE and not self.display_clear_pending
+        if clear_now and not vm_mode():
             clear_display_cache()
-        if vm_mode():
+        if vm_mode():  # the VM clears only after its checks below: a refused request changes nothing, not even the cache
             if vm_local_accounts_mode() and not self._vm_from_trusted_proxy():
                 self._vm_untrusted_refusal(); return
             if vm_local_accounts_mode() and path in VM_ACCOUNT_POSTS:
@@ -12903,8 +13249,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._discard_unread_body()
                 self.send_redirect(ACCOUNT_PASSWORD_PATH); return
             if role != ROLE_OPERATOR:
+                audit("action_refused", email, role, path if path in POST_ROUTES else "(unknown action)", "", "viewer")
                 self._vm_refuse(HTTPStatus.FORBIDDEN, "Read-only access",
                                 "Viewers cannot change anything. Nothing was started or recorded."); return
+            if path == ADMIN_USERS_CHANGE_PATH and vm_users_admin(email):  # accounts of this dashboard only; no onboarding action
+                self._post_local_users_change(post_form(self)); return
             if path in ("/login/start", "/login/cancel", "/login/continue"):
                 self._vm_refuse(HTTPStatus.SERVICE_UNAVAILABLE, "Sign-in unavailable",
                                 "Sign-in is handled by the single sign-on proxy on this VM, not by the dashboard."); return
@@ -12912,6 +13261,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._vm_refuse(HTTPStatus.FORBIDDEN, "Not available on the VM",
                                 "The VM dashboard is read-only in phase 1: runs start from the owner's Windows desktop. "
                                 "Nothing was started or changed."); return
+            if clear_now:
+                clear_display_cache()
         if path == LOCAL_LOGIN_PATH and local_accounts_mode():
             self._post_local_login(post_form(self)); return
         if path in ("/login/start", "/login/cancel", "/login/continue", LOCAL_LOGIN_PATH):

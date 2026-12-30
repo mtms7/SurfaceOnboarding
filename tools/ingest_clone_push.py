@@ -248,9 +248,9 @@ def ingest_snapshot(raw: bytes, key: bytes, state_dir: str | os.PathLike[str]) -
     manifest, current = vs.read_current_manifest(root), vs.current_dir(root)
     if manifest is not None and current is not None:
         carried = {}
-        for entry in manifest["files"]:  # the PC snapshot has no records or approvals: the VM keeps the ones it already holds
+        for entry in manifest["files"]:  # the PC snapshot has no records, approvals or viewer data: the VM keeps its own
             name = entry["name"]
-            if name in (vs.PRODUCTION_RECORDS_FILE, vs.PRODUCTION_APPROVALS_FILE) and name not in bundle.files:
+            if name in (vs.PRODUCTION_RECORDS_FILE, vs.PRODUCTION_APPROVALS_FILE, vs.VIEWER_DATA_FILE) and name not in bundle.files:
                 data = (current / name).read_bytes()
                 if hashlib.sha256(data).hexdigest() != entry["sha256"]:
                     raise PushRefused("current_snapshot_damaged")

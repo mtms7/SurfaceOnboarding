@@ -5,8 +5,8 @@
    off (task result 1, the log showed only "connecting..." lines). The loop must survive failures, log exit codes and a
    short reason, back off, and report a long outage once per period.
 2. Both scheduled tasks start through `conhost.exe --headless` (Windows Terminal flashed a window for -WindowStyle Hidden).
-3. The PC dashboard watchdog keeps every gate: it never passes -Restart or -RemoteStart, -ProductionSessions only from the
-   owner's explicit -Mode Production, and it never starts a second dashboard beside a live dashboard or production runner.
+3. The PC dashboard watchdog keeps every gate: it never passes -Restart; -ProductionSessions and (since 2026-12-28)
+   -RemoteStart only from the owner's explicit registration; and it never starts a second dashboard beside a live dashboard or production runner.
 
 Text checks, plus a PowerShell parse check when Windows PowerShell is available. Nothing is registered or started.
 """
@@ -102,10 +102,9 @@ class DashboardWatchdogTests(unittest.TestCase):
         self.watchdog = _code(WATCHDOG)
         self.register = _code(DASHBOARD_TASK)
 
-    def test_the_watchdog_never_restarts_or_remote_starts(self):
+    def test_the_watchdog_never_restarts(self):
         for code in (self.watchdog, self.register):
             self.assertNotRegex(code, r"-Restart(?!Count|Interval)")
-            self.assertNotIn("RemoteStart", code)
             self.assertNotIn("Restart =", code)
         self.assertIn("start_attended_dashboard.ps1", self.watchdog)
         self.assertNotIn("Stop-Process", self.watchdog)
@@ -115,6 +114,34 @@ class DashboardWatchdogTests(unittest.TestCase):
         self.assertIn("if ($Mode -eq 'Production') { $psArgs += ' -ProductionSessions' }", self.register)
         self.assertEqual(self.register.count("-ProductionSessions'"), 1)
         self.assertIn("ProductionSessions = [bool]$ProductionSessions", self.watchdog)
+
+    def test_remote_start_survives_an_automatic_restart_only_when_the_owner_registered_it(self):
+        # Owner report 2026-12-28 (CO-0913): the watchdog restarted the dashboard without -RemoteStart, so the VM button did nothing.
+        self.assertIn("if ($RemoteStart) { $startArgs['RemoteStart'] = $true; $startArgs['RemoteStartOperator'] = $RemoteStartOperator }",
+                      self.watchdog)
+        self.assertIn("if ($RemoteStart -and -not ($ProductionSessions -and $RemoteStartOperator))", self.watchdog)
+        self.assertIn("if ($RemoteStart) { $psArgs += (' -RemoteStart -RemoteStartOperator {0}' -f $RemoteStartOperator) }", self.register)
+        self.assertEqual(self.register.count("' -RemoteStart -RemoteStartOperator"), 1)
+        self.assertIn("if ($Mode -ne 'Production') { throw", self.register)
+
+    @unittest.skipUnless(shutil.which("powershell"), "Windows PowerShell is not available")
+    def test_the_register_preview_accepts_a_valid_remote_start_and_refuses_the_rest(self):
+        def preview(*extra):
+            done = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(DASHBOARD_TASK), *extra, "-WhatIf"],
+                                  capture_output=True, text=True, timeout=60)
+            return done.returncode, done.stdout + done.stderr
+        code, text = preview("-Mode", "Production", "-RemoteStart", "-RemoteStartOperator", "owner1")
+        self.assertEqual(code, 0, text)
+        self.assertIn("VM remote start ON for owner1", re.sub(r"\s+", " ", text))
+        for bad in (("-Mode", "DevOnly", "-RemoteStart", "-RemoteStartOperator", "owner1"), ("-Mode", "Production", "-RemoteStart"),
+                    ("-Mode", "Production", "-RemoteStart", "-RemoteStartOperator", "x -Restart"),
+                    ("-Mode", "Production", "-RemoteStartOperator", "owner1")):
+            self.assertNotEqual(preview(*bad)[0], 0, bad)
+
+    def test_a_new_registration_replaces_the_old_watchdog_loop(self):
+        body = self.register[self.register.index("if ($PSCmdlet.ShouldProcess($taskName, $what))"):]
+        self.assertLess(body.index("Stop-DashboardWatchdog"), body.index("Register-ScheduledTask"))
+        self.assertLess(body.index("Register-ScheduledTask"), body.index("Start-ScheduledTask"))
 
     def test_no_second_dashboard_beside_a_live_dashboard_or_production_runner(self):
         self.assertIn("serve_attended_open_onboardings_dashboard\\.py", self.watchdog)

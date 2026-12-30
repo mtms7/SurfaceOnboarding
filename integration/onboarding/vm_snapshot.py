@@ -71,6 +71,9 @@ CO_DETAILS_FILE = "co_details.json"
 # Per queued CO, what the production check expects (engine, tenant names, domains, plan), computed where Salesforce is
 # readable so the VM (no live read) can answer the production match from the clone alone (docs/43 section 9).
 PRODUCTION_INPUTS_FILE = "production_inputs.json"
+# For the viewer pages (docs/72): COs completed in the last 90 days, the Salesforce record IDs behind the "open in Salesforce"
+# links, and when the VM read the queue. Written by the VM refresher only; an older release refuses this name.
+VIEWER_DATA_FILE = "viewer_data.json"
 # Each CE-only CO's entry may also carry ``country``: the Salesforce Account country, shown by the VM onboarding sheet.
 # Real country names: Unicode letters, spaces, hyphen, apostrophe, period, comma and parentheses; no digits or markup.
 _COUNTRY = re.compile(r"[^\W\d_](?:(?:[^\W\d_]|[ '\u2019.,()-])*(?:[^\W\d_]|[.)]))?")
@@ -101,6 +104,7 @@ STATE_FILE_NAMES = frozenset({
     "attended_surface_validation.json", "attended_renewal_mirrors.json", "attended_renewal_outcomes.json",
 })
 EXPORT_FILE_NAMES = frozenset({QUEUE_FILE, CO_DETAILS_FILE, PRODUCTION_INPUTS_FILE, PRODUCTION_RECORDS_FILE, PRODUCTION_APPROVALS_FILE, REMOTE_POLL_FILE,
+                               VIEWER_DATA_FILE,
                                INVENTORY_DEV_LATEST, INVENTORY_DEV_SNAPSHOT,
                                INVENTORY_CLONE_LATEST, INVENTORY_CLONE_SNAPSHOT})
 ALLOWED_NAMES = STATE_FILE_NAMES | EXPORT_FILE_NAMES

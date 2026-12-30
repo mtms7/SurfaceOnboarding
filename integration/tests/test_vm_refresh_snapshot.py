@@ -63,8 +63,15 @@ class RefreshCase(unittest.TestCase):
     @contextlib.contextmanager
     def environment(self):
         env = {k: v for k, v in os.environ.items() if k != "SURFACE_ONBOARDING_RUNTIME"}
-        with patch.dict(os.environ, env, clear=True), patch.object(vr, "_private_file", lambda *a, **k: None):
+        with patch.dict(os.environ, env, clear=True), patch.object(vr, "_private_file", lambda *a, **k: None), \
+                patch.object(publisher, "collect_viewer_reads", self.viewer_reads):
             yield
+
+    viewer_answer = {"read_at": None, "rows": None, "record_ids": None}
+
+    def viewer_reads(self, references, queue_read_at):
+        self.viewer_calls = [*getattr(self, "viewer_calls", []), (sorted(references), dashboard.sf_json)]
+        return {"queue_read_at": queue_read_at.strftime("%Y-%m-%dT%H:%M:%SZ"), **self.viewer_answer}, {}
 
     def run_refresh(self, **reads):
         with self.environment(), self.fake_reads(**reads):
@@ -73,6 +80,34 @@ class RefreshCase(unittest.TestCase):
     def current(self):
         root = vs.snapshots_root(self.state)
         return root, vs.read_current_manifest(root)
+
+
+class ViewerDataTests(RefreshCase):
+    """docs/72: the refresher publishes the viewer pages' data; a failed read keeps the last good list with its own time."""
+
+    ROW = {"co": "CO-0100", "account": "Example", "product": "Surface", "type": "New Product Onboarding",
+           "completed_at": "2026-10-12T10:00:00Z", "record_id": "a0X000000000001AAA"}
+
+    def published(self):
+        return vs.load_current_json(vs.snapshots_root(self.state), vs.VIEWER_DATA_FILE)
+
+    def test_it_is_published_through_the_swapped_reader_and_survives_a_failed_read(self):
+        original = dashboard.sf_json
+        self.viewer_answer = {"read_at": "2026-10-14T08:00:00Z", "rows": [self.ROW], "record_ids": {"CO-0001": self.ROW["record_id"]}}
+        self.run_refresh()
+        self.assertEqual(self.viewer_calls[0][0], ["CO-0001", "CO-0003"])
+        self.assertIsNot(self.viewer_calls[0][1], original)
+        self.assertEqual(self.published(), {"queue_read_at": "2026-10-14T08:00:00Z", **self.viewer_answer})
+        good = self.viewer_answer
+        self.viewer_answer = RefreshCase.viewer_answer
+        later = SECOND + timedelta(minutes=10)
+        with self.environment(), self.fake_reads():
+            refresher.refresh(str(self.config), str(self.key), self.state, now=later)
+        self.assertEqual(self.published(), {**good, "queue_read_at": "2026-10-14T08:10:00Z"})
+
+    def test_without_any_good_read_the_list_stays_unavailable(self):
+        self.run_refresh()
+        self.assertEqual(self.published(), {"queue_read_at": "2026-10-14T08:00:00Z", "read_at": None, "rows": None, "record_ids": {}})
 
 
 class RefreshTests(RefreshCase):
@@ -515,7 +550,7 @@ class CliTransportTests(RefreshCase):
         self.assertEqual(seen["home_after"], "original-home")
         root = vs.snapshots_root(self.state)
         self.assertEqual(vs.read_current_manifest(root)["producer"], vs.PRODUCER_VM_READER)
-        self.assertEqual(counts["files_in_bundle"], 4)  # + production_inputs.json
+        self.assertEqual(counts["files_in_bundle"], 5)  # + production_inputs.json, viewer_data.json
 
     def test_environment_is_restored_even_when_the_read_fails(self):
         def failing(extra_references=(), failed_countries=None):

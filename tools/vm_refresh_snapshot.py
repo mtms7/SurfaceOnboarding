@@ -1,7 +1,8 @@
 """VM: refresh the queue and the CO details from Salesforce (read-only) into a new signed snapshot (docs/43 part A).
 
 Run by a systemd timer as the dashboard's service user with the reader's credential group. It reuses the dashboard's two
-fixed reads (``queue_source_rows`` and ``detail_row``: same SOQL, same fields) through the read-only REST client in
+fixed reads (``queue_source_rows`` and ``detail_row``: same SOQL, same fields; since docs/72 also the completed COs and the
+record IDs for the viewer pages) through the read-only REST client in
 ``tools/vm_salesforce_reader.py``, keeps every other file of the current snapshot (run history and Dev
 inventory published from the desktop), signs the result and ingests it locally.
 
@@ -38,7 +39,7 @@ from typing import Any, Callable
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from integration.onboarding import vm_snapshot  # noqa: E402
+from integration.onboarding import viewer_view, vm_snapshot  # noqa: E402
 from tools import vm_salesforce_reader as reader  # noqa: E402
 
 DEFAULT_STATE_DIR = "/var/lib/surface-onboarding"
@@ -173,6 +174,7 @@ def refresh(config_path: str, key_file: str, state_dir: str, *, opener: Any | No
     if dashboard.state_paths.vm_mode():
         raise RefreshRefused("runtime_must_not_be_vm")  # VM mode serves snapshots; this process must read Salesforce live
     carried, previous_details = carried_files(state_dir)
+    started = now or datetime.now(timezone.utc)  # the viewer page's "Salesforce" time: before the reads, never after them
     original = dashboard.sf_json
     saved_env = {name: os.environ.get(name) for name in (*SESSION_ENV, "HOME")}
     import tools.attended_ce_only_playwright as runner  # the production-check inputs are read through its own query helper
@@ -200,6 +202,9 @@ def refresh(config_path: str, key_file: str, state_dir: str, *, opener: Any | No
             reads, counts = publisher.collect_dashboard_reads(sorted(previous_details), failed_countries)
         except publisher.PublishRefused as refusal:
             raise RefreshRefused(refusal.code, refusal.exit_code) from None
+        queued = [row.get("Name") for row in json.loads(reads[vm_snapshot.QUEUE_FILE].decode("utf-8"))["rows"]]
+        viewer_fresh, viewer_counts = publisher.collect_viewer_reads([name for name in queued if name], started)
+        counts.update(viewer_counts)
     finally:
         dashboard.sf_json = original
         runner._sf_records = original_records
@@ -235,6 +240,12 @@ def refresh(config_path: str, key_file: str, state_dir: str, *, opener: Any | No
     # The Salesforce reads above take minutes. Re-read what the current snapshot carries NOW, so records, approvals or a clone copy
     # pushed meanwhile are kept instead of overwritten by the copies read at the start (security review 2026-10-27).
     carried, _latest_details = carried_files(state_dir)
+    try:
+        viewer_before = json.loads(carried.get(vm_snapshot.VIEWER_DATA_FILE, b"{}").decode("utf-8"))
+    except (UnicodeError, ValueError):
+        viewer_before = {}
+    reads[vm_snapshot.VIEWER_DATA_FILE] = json.dumps(viewer_view.merge_data(viewer_fresh, viewer_before),
+                                                     sort_keys=True).encode("utf-8")
     files = {**carried, **reads}
     created = (now or datetime.now(timezone.utc)).replace(microsecond=0)
     try:

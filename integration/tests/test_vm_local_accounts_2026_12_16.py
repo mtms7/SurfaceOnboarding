@@ -2,7 +2,8 @@
 
 With SURFACE_ONBOARDING_VM_LOCAL_ACCOUNTS=1 (and an accounts folder) the VM ignores the proxy identity header and signs
 people in with the encrypted local store. Only sign-in, change own password and sign-out are accepted; every other POST
-stays refused for every role. Accounts are created on the VM shell (tools/dashboard_accounts.py add-user).
+stays refused for every role. Accounts are created by the VM's super admin on the Users page (owner request 2026-12-29) or on the VM
+shell (tools/dashboard_accounts.py add-user).
 """
 from __future__ import annotations
 
@@ -149,7 +150,7 @@ class VmLocalSignInTests(VmLocalAccountsCase):
         self.assertFalse(self.store.load_accounts()["accounts"][VIEWER]["must_change"])
         status, _, body = self.get("/", cookie)
         self.assertEqual(status, 200)
-        self.assertIn("QUEUE-OK", body)
+        self.assertIn("Onboarding overview", body)  # docs/72: a viewer gets the viewer page, not the queue
         # The temporary password no longer works; the new one does.
         self.assertIn("reason=invalid", self.sign_in(VIEWER, TEMP)[1].get("Location", ""))
         self.assertEqual(self.sign_in(VIEWER, NEW)[1].get("Location"), "/")
@@ -189,7 +190,9 @@ class VmLocalSignInTests(VmLocalAccountsCase):
         admin = _session_cookie(self.sign_in(SUPER, GOOD)[1])
         before = self.store.load_accounts()
         for cookie in (operator, reader, admin):
-            for path in ("/attended/validate", dashboard.ADMIN_USERS_CHANGE_PATH, "/login/start", "/no/such/route"):
+            # The super admin's account changes are the one exception (VmUsersPageTests).
+            for path in ("/attended/validate", "/login/start", "/no/such/route",
+                         *((dashboard.ADMIN_USERS_CHANGE_PATH,) if cookie != admin else ())):
                 status, _, body = self.form_post(path, b"action=add&username=evil.user&role=operator", cookie)
                 self.assertIn(status, (403, 503), (cookie, path))
                 self.assertNotIn("QUEUE-OK", body)
@@ -246,6 +249,104 @@ class VmLocalSignInTests(VmLocalAccountsCase):
             self.assertNotIn("through your SSH tunnel", panel)
 
 
+class VmUsersPageTests(VmLocalAccountsCase):
+    """Owner request 2026-12-29: the VM's super admin creates and manages dashboard accounts on the Users page."""
+
+    NEW_USER = "new.reviewer"
+
+    def setUp(self):
+        super().setUp()
+        self.admin = _session_cookie(self.sign_in(SUPER, GOOD)[1])
+
+    def change(self, cookie, **fields):
+        from urllib.parse import urlencode
+        return self.form_post(dashboard.ADMIN_USERS_CHANGE_PATH, urlencode(fields).encode(), cookie)
+
+    def accounts(self):
+        return self.store.load_accounts()["accounts"]
+
+    def test_the_super_admin_sees_the_page_its_forms_and_the_menu_item(self):
+        status, _, page = self.get(dashboard.ADMIN_USERS_PATH, self.admin)
+        self.assertEqual(status, 200)
+        for text in ("Add a user", "name='temporary_password'", "<option value='viewer' selected>viewer</option>"
+                     "<option value='operator'>operator</option>", "href='/admin/users' class='active'", VIEWER, "Protected"):
+            self.assertIn(text, page)
+        self.assertNotIn("value='superadmin'", page)  # a second super admin cannot be made here
+        self.assertNotIn("/connection", page)
+        for secret in (GOOD, TEMP, "scrypt$"):
+            self.assertNotIn(secret, page)
+        self.assertIn("href='/admin/users'", self.get(dashboard.ACCOUNT_PASSWORD_PATH, self.admin)[2])
+
+    def test_a_new_viewer_signs_in_changes_the_password_and_gets_the_viewer_pages(self):
+        status, headers, _ = self.change(self.admin, action="add", username=self.NEW_USER, role="viewer", temporary_password=TEMP)
+        self.assertEqual((status, headers.get("Location")), (303, "/admin/users?result=saved"))
+        self.assertEqual((self.accounts()[self.NEW_USER]["role"], self.accounts()[self.NEW_USER]["must_change"]), ("viewer", True))
+        entry = self.store.read_audit(1)[0]
+        self.assertEqual((entry["kind"], entry["user"], entry["role"], entry["action"], entry["target"], entry["result"]),
+                         ("account", SUPER, "superadmin", "add", self.NEW_USER, "saved role=viewer"))
+        cookie = _session_cookie(self.sign_in(self.NEW_USER, TEMP)[1])
+        self.assertEqual(self.get("/", cookie)[1].get("Location"), dashboard.ACCOUNT_PASSWORD_PATH)
+        self.form_post(dashboard.ACCOUNT_PASSWORD_PATH, ("current=" + TEMP + "&new=" + NEW + "&confirm=" + NEW).encode(), cookie)
+        self.assertEqual(self.store.read_audit(1)[0]["role"], "viewer")
+        page = self.get("/", cookie)[2]
+        for text in ("Onboarding overview", "href='/prod/tenants'", "href='/prod/approvals'"):
+            self.assertIn(text, page)
+        self.assertNotIn(dashboard.ADMIN_USERS_PATH, page)
+        for path in self.folder.iterdir():
+            self.assertNotIn(TEMP.encode(), path.read_bytes())
+
+    def test_nobody_else_can_open_or_use_it(self):
+        document = self.store.load_accounts()
+        document["accounts"][VIEWER]["must_change"] = False
+        self.store.save_accounts(document)
+        before = self.accounts()
+        for name, status in ((OPERATOR, 403), (VIEWER, 404)):
+            cookie = _session_cookie(self.sign_in(name, TEMP)[1])
+            got, _, page = self.get(dashboard.ADMIN_USERS_PATH, cookie)
+            self.assertEqual(got, status, name)
+            self.assertNotIn("Add a user", page)
+            self.assertNotIn("href='/admin/users'", self.get(dashboard.ACCOUNT_PASSWORD_PATH, cookie)[2])
+            for fields in ({"action": "add", "username": "evil.user", "role": "operator", "temporary_password": TEMP},
+                           {"action": "role", "username": name, "role": "operator"}, {"action": "remove", "username": VIEWER}):
+                self.assertEqual(self.change(cookie, **fields)[0], 403, (name, fields))
+        self.assertEqual(self.get(dashboard.ADMIN_USERS_PATH)[1].get("Location"), "/login")
+        self.assertEqual(self.change("", action="remove", username=VIEWER)[1].get("Location"), "/login")
+        self.assertEqual({k: v["role"] for k, v in self.accounts().items()}, {k: v["role"] for k, v in before.items()})
+
+    def test_another_site_and_a_direct_request_are_refused(self):
+        body = ("action=add&username=evil.user&role=operator&temporary_password=" + TEMP).encode()
+        for headers in ({"Origin": "https://evil.example", "Referer": "https://evil.example/"},):
+            self.assertEqual(self.request("POST", dashboard.ADMIN_USERS_CHANGE_PATH, {**headers, "Cookie": self.admin}, body)[0], 403)
+        self.assertEqual(self.request("POST", dashboard.ADMIN_USERS_CHANGE_PATH, {"Origin": PUBLIC, "Cookie": self.admin}, body,
+                                      secret=None)[0], 403)
+        self.assertNotIn("evil.user", self.accounts())
+
+    def test_the_super_admin_role_is_protected_both_ways(self):
+        for fields in ({"action": "add", "username": self.NEW_USER, "role": "superadmin", "temporary_password": TEMP},
+                       {"action": "role", "username": OPERATOR, "role": "superadmin"}):
+            self.assertIn("invalid_role", self.change(self.admin, **fields)[1]["Location"])
+        for fields in ({"action": "role", "role": "viewer"}, {"action": "remove"}, {"action": "disable"},
+                       {"action": "reset", "temporary_password": TEMP}):
+            self.assertIn("superadmin_protected", self.change(self.admin, username=SUPER, **fields)[1]["Location"])
+        self.assertEqual([name for name, account in self.accounts().items() if account["role"] == "superadmin"], [SUPER])
+
+    def test_reset_and_disable_sign_the_person_out(self):
+        for fields in ({"action": "reset", "temporary_password": NEW}, {"action": "disable"}):
+            cookie = _session_cookie(self.sign_in(OPERATOR, TEMP)[1])
+            self.assertEqual(self.get("/", cookie)[0], 200)
+            self.change(self.admin, username=OPERATOR, **fields)
+            self.assertEqual(self.get("/", cookie)[1].get("Location"), "/login", fields)
+            document = self.store.load_accounts()
+            accounts.remove_account(document, OPERATOR)
+            accounts.add_account(document, OPERATOR, "operator", TEMP)
+            document["accounts"][OPERATOR]["must_change"] = False
+            self.store.save_accounts(document)
+
+    def test_an_unknown_action_text_is_not_logged(self):
+        self.change(self.admin, action="typed secret", username=VIEWER)
+        self.assertEqual(self.store.read_audit(1)[0]["action"], "(unknown)")
+
+
 class VmLocalRemoteStartTests(VmLocalAccountsCase):
     """Owner report 2026-12-17 (CO-0906): with VM sign-in the owner is the username, and the VM onboarding button must work."""
 
@@ -262,6 +363,7 @@ class VmLocalRemoteStartTests(VmLocalAccountsCase):
 
     def switched_on(self, owner=SUPER):
         from integration.onboarding import remote_start
+        remote_start._record_poll(self.state, dashboard.production_now())  # the PC is polling
         return patch.dict(os.environ, {remote_start.ENABLE_ENV: "1", remote_start.OWNER_ENV: owner,
                                        "SURFACE_ONBOARDING_STATE_DIR": str(self.state)})
 

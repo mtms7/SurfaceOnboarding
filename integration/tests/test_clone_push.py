@@ -598,6 +598,46 @@ class ScriptTextTests(unittest.TestCase):
             self.assertIn(same, code)
             self.assertIn(same, eu)
 
+    def test_step45_new_vm_r51_moves_only_between_r50_and_r51(self):
+        raw = (REPO / "integration" / "deployment" / "vm_pilot" / "_step45_newvm_r51.sh").read_bytes()
+        self.assertNotIn(b"\r", raw)
+        code = "\n".join(line for line in raw.decode("utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#"))
+        for text in ('[ "$(hostname)" = surface-oi-01 ]', "NAME=__ARCHIVE_NAME__", '*__*) echo "this script was not filled in',
+                     "RFROM=$OPT/app-r50-b7c46fa", "RTO=$OPT/app-r51-__TREE__", '[ "$CURRENT" = "$RFROM" ]', '[ "$CURRENT" = "$RTO" ]',
+                     "grep -q '^STAGED' \"$LOG\"", "grep -q '^OK' /tmp/r51-suite.txt", "until one Salesforce refresh has run"):
+            self.assertIn(text, code)
+        stage = code[code.index("stage_run() {"):code.index("case \"${1:-}\" in")]
+        self.assertNotIn("systemctl restart", stage)
+        self.assertNotIn("r49", code)
+        self.assertNotIn("workato", code.lower())
+
+    def test_step46_new_vm_r52_from_r50_or_r51_and_back_to_the_one_before(self):
+        raw = (REPO / "integration" / "deployment" / "vm_pilot" / "_step46_newvm_r52.sh").read_bytes()
+        self.assertNotIn(b"\r", raw)
+        code = "\n".join(line for line in raw.decode("utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#"))
+        for text in ('[ "$(hostname)" = surface-oi-01 ]', "NAME=__ARCHIVE_NAME__", '*__*) echo "this script was not filled in',
+                     "RFROM=$OPT/app-r50-b7c46fa", "RFROM2=$OPT/app-r51-45619ef", "RTO=$OPT/app-r52-__TREE__",
+                     '[ "$CURRENT" = "$RFROM" ] || [ "$CURRENT" = "$RFROM2" ] ||', '[ "$CURRENT" = "$RTO" ]',
+                     "PREV=/var/log/surface-r52-previous-app", '[ "$TO" = "$RFROM" ] || [ "$TO" = "$RFROM2" ] ||',
+                     "grep -q '^STAGED' \"$LOG\"", "grep -q '^OK' /tmp/r52-suite.txt", "until one Salesforce refresh has run"):
+            self.assertIn(text, code)
+        stage = code[code.index("stage_run() {"):code.index("case \"${1:-}\" in")]
+        self.assertNotIn("systemctl restart", stage)
+        self.assertNotIn("workato", code.lower())
+
+    def test_step47_new_vm_r53_moves_only_between_r52_and_r53(self):
+        raw = (REPO / "integration" / "deployment" / "vm_pilot" / "_step47_newvm_r53.sh").read_bytes()
+        self.assertNotIn(b"\r", raw)
+        code = "\n".join(line for line in raw.decode("utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#"))
+        for text in ('[ "$(hostname)" = surface-oi-01 ]', "NAME=__ARCHIVE_NAME__", '*__*) echo "this script was not filled in',
+                     "RFROM=$OPT/app-r52-ba7da10", "RTO=$OPT/app-r53-__TREE__", '[ "$CURRENT" = "$RFROM" ] ||', '[ "$CURRENT" = "$RTO" ]',
+                     "grep -q '^STAGED' \"$LOG\"", "grep -q '^OK' /tmp/r53-suite.txt"):
+            self.assertIn(text, code)
+        stage = code[code.index("stage_run() {"):code.index("case \"${1:-}\" in")]
+        self.assertNotIn("systemctl restart", stage)
+        for old in ("r50", "r51", "PREV", "RFROM2", "r52-upload", "workato"):
+            self.assertNotIn(old, code.lower() if old == "workato" else code)
+
     def test_step43_r49_stage_from_r48_and_the_remote_start_switch_takes_a_username(self):
         vm = REPO / "integration" / "deployment" / "vm_pilot"
         for name in ("_step43a_newvm_r49.sh", "_step43b_newvm_remote_start_switch.sh"):

@@ -7,8 +7,8 @@
     python tools/dashboard_accounts.py status
     python tools/dashboard_accounts.py verify-audit
 
-add-user and reset-password (2026-12-16, needed on the VM, which has no Users page) ask for a TEMPORARY password twice at a
-hidden prompt; the person must choose their own at the first sign-in. Share the temporary password only through an
+add-user and reset-password (2026-12-16; since 2026-12-29 the VM's super admin can also use the Users page) ask for a TEMPORARY
+password twice at a hidden prompt; the person must choose their own at the first sign-in. Share the temporary password only through an
 approved secret channel (never chat or e-mail). Every change is written to the encrypted audit log.
 
 init-superadmin asks for the password twice at a hidden prompt (nothing is echoed, logged or stored except a salted

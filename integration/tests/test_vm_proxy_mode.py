@@ -148,7 +148,8 @@ class ProxyIdentityTests(ServerCase):
             status, _, body = self.request("GET", "/", {dashboard.PROXY_IDENTITY_HEADER: OWNER})
             self.assertEqual((status, "QUEUE-OK" in body), (200, True))
             status, _, body = self.request("GET", "/", {dashboard.PROXY_IDENTITY_HEADER: VIEWER})
-            self.assertEqual((status, "QUEUE-OK" in body), (200, True))
+            # docs/72: a viewer is let in, but gets the viewer page (here without data), never the operator queue
+            self.assertEqual((status, "QUEUE-OK" in body, "Onboarding overview" in body), (200, False, True))
             status, _, body = self.request("GET", "/", {dashboard.PROXY_IDENTITY_HEADER: STRANGER})
             self.assertEqual(status, 403)
             self.assertNotIn("QUEUE-OK", body)

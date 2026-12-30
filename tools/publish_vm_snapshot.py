@@ -28,7 +28,7 @@ from typing import Any, Iterable
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from integration.onboarding import vm_snapshot  # noqa: E402
+from integration.onboarding import viewer_view, vm_snapshot  # noqa: E402
 from integration.onboarding.state_paths import state_file  # noqa: E402
 
 KEY_FILE_ENV = "SURFACE_VM_SNAPSHOT_KEY_FILE"
@@ -184,6 +184,26 @@ def collect_dashboard_reads(extra_references: Iterable[str] = (), failed_countri
     return files, {"queue_rows": len(queue), "co_details": len(details), "co_details_unavailable": missing,
                    "production_inputs": len(inputs), "production_inputs_unavailable": inputs_missing,
                    "co_regions": regions_read, "co_regions_unavailable": regions_unavailable}
+
+
+def collect_viewer_reads(references: Iterable[str], queue_read_at: datetime) -> tuple[dict[str, Any], dict[str, int]]:
+    """What the viewer pages need beside the queue (docs/72): the COs completed in the last 90 days and the record IDs of the
+    queued COs, two fixed read-only Salesforce queries. Each fails on its own: None means "keep the last good value"
+    (``viewer_view.merge_data``). Called by the VM refresher only, never by the desktop publisher."""
+    import tools.serve_attended_open_onboardings_dashboard as dash
+
+    fresh: dict[str, Any] = {"queue_read_at": viewer_view.stamp(queue_read_at), "read_at": None, "rows": None, "record_ids": None}
+    try:
+        fresh["rows"] = dash.completed_onboardings()
+        fresh["read_at"] = viewer_view.stamp(queue_read_at)
+    except Exception:  # noqa: BLE001 - the queue refresh never depends on this list
+        pass
+    try:
+        fresh["record_ids"] = dash.salesforce_record_ids(tuple(sorted(references)))
+    except Exception:  # noqa: BLE001 - no ID: the page has no Salesforce link for that CO
+        pass
+    return fresh, {"completed_onboardings": len(fresh["rows"] or ()), "completed_unavailable": int(fresh["rows"] is None),
+                   "record_ids": len(fresh["record_ids"] or ()), "record_ids_unavailable": int(fresh["record_ids"] is None)}
 
 
 def output_path(out_dir: Path, autopublish: bool, now: datetime) -> Path:

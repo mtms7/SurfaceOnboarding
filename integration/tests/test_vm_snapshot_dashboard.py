@@ -18,7 +18,7 @@ from integration.onboarding import state_paths, vm_snapshot as vs
 from integration.tests.test_vm_proxy_mode import OWNER, PUBLIC, PUBLIC_HOST, SECRET, SECRET_HEADER, VIEWER, ServerCase
 
 KEY = b"unit-test-snapshot-key-0123456789-abcdef-NOT-REAL"
-IDENTITY = {dashboard.PROXY_IDENTITY_HEADER: VIEWER}
+IDENTITY = {dashboard.PROXY_IDENTITY_HEADER: OWNER}  # the operator pages; viewers get their own (test_viewer_view_2026_12_28)
 RUNNER_NAMES = ("RUNNER_STATE_PATH", "CHECK_STATE_PATH", "READBACK_PATH", "SCAN_STATUS_PATH", "VALIDATION_PATH",
                 "DIAGNOSTICS_PATH", "RUN_LOG_PATH", "PROGRESS_PATH", "SPYCLOUD_STATE_PATH", "RENEWAL_OUTCOMES_PATH",
                 "MIRROR_PATH")
@@ -128,7 +128,7 @@ class SnapshotDashboardCase(ServerCase):
     def assert_no_external_calls(self):
         self.assertEqual(self.calls, [])
 
-    def get(self, path, email=VIEWER):
+    def get(self, path, email=OWNER):
         return self.request("GET", path, {dashboard.PROXY_IDENTITY_HEADER: email})
 
 

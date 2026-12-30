@@ -1,3 +1,121 @@
+# r53 for the new VM 2026-12-29: viewers see the same tenant details as the super admin (tenant ID, quota, scan time and duration, ...)
+
+Release surface-onboarding-r53-9e47c32.tar.gz, SHA-256 80D992795C1B40E01AA5CA408DAB0AC44B5C360842F603B35669E4FAD1BBAC95. Starts from r52.
+Every command asks for the passphrase of your SSH key; the sudo ones then ask for the VM password. Type them in the terminal only, promptly.
+
+0. DONE 2026-12-29 (checksums match); repeat only if the VM was rebooted. Upload and compare (PC tab). Expected: script 3c57f7127ad0..., archive 80d992795c1b..., .sha256 bbfc05ae0c16..., app r52:
+```powershell
+scp -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -r "C:/Users/Milton Stevenson/.surface-onboarding/releases/r53-upload" surface-oi@192.168.35.200:/tmp/ ; ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 surface-oi@192.168.35.200 "sha256sum /tmp/r53-upload/*; readlink /opt/surface-onboarding/app"
+```
+1. DONE 2026-12-30 02:19 UTC (STAGED). Stage (PC tab; about 6 min, runs in the background on the VM, nothing activated):
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r53-upload/_step47_newvm_r53.sh stage"
+```
+2. DONE 2026-12-30 02:27 UTC (r53 LIVE). Activate (PC tab; only after "STAGED"; restarts only the VM dashboard, everyone signs in again; no new Salesforce query):
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r53-upload/_step47_newvm_r53.sh activate"
+```
+3. DONE 2026-12-29 (they match). Private window, as `milton.viewer`: Tenants -> search a customer -> Details; compare with your own Tenants page.
+4. DONE 2026-12-29 (ON, owner mmachados). Is the onboarding switch still on? (PC tab; read-only, no VM password; replaces the r49 script, whose copy in /tmp is gone.) Expected: REMOTE_START=1,
+   REMOTE_START_OWNER=mmachados, ActiveState=active, NeedDaemonReload=no, and remote-start.conf in DropInPaths:
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 surface-oi@192.168.35.200 "grep REMOTE_START /etc/systemd/system/surface-onboarding-dashboard.service.d/remote-start.conf; systemctl show surface-onboarding-dashboard -p ActiveState -p NeedDaemonReload -p DropInPaths"
+```
+
+Undo (PC tab; back to r52):
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r53-upload/_step47_newvm_r53.sh rollback"
+```
+
+---
+
+# r52 for the new VM 2026-12-29: viewers also get Tenants (search) and Approvals; Users page for the super admin (replaces r51: skip r51's step 2)
+
+Release surface-onboarding-r52-ba7da10.tar.gz, SHA-256 FC5CB2F687104580CF889D9FD5FBB426D2B47F6A16372948F10DFB0325C575D6.
+Every command asks for the passphrase of your SSH key; the sudo ones then ask for the VM password. Type them in the terminal only, promptly.
+
+0. DONE 2026-12-29 (checksums match); repeat only if the VM was rebooted. Upload and compare (PC tab). Expected: script 9fd51b56cc27..., archive fc5cb2f68710..., .sha256 efead335dc37...:
+```powershell
+scp -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -r "C:/Users/Milton Stevenson/.surface-onboarding/releases/r52-upload" surface-oi@192.168.35.200:/tmp/ ; ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 surface-oi@192.168.35.200 "sha256sum /tmp/r52-upload/*; readlink /opt/surface-onboarding/app"
+```
+1. DONE 2026-12-30 01:52 UTC (STAGED). Stage (PC tab; about 6 min, runs in the background on the VM, nothing activated):
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r52-upload/_step46_newvm_r52.sh stage"
+```
+2. DONE 2026-12-30 02:00 UTC (r52 LIVE). Activate (PC tab; only after "STAGED"; restarts only the VM dashboard, everyone signs in again). **The next Salesforce refresh, within
+   about 10 minutes, is the first live run of the two new read-only queries:**
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r52-upload/_step46_newvm_r52.sh activate"
+```
+3. (REPLACED: use step 4 of the r53 section; this file is gone from /tmp.) Check the remote-start switch is still on (PC tab):
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r49-upload/_step43b_newvm_remote_start_switch.sh status"
+```
+4. Browser, https://192.168.35.200:8443 as `mmachados`: Users (under Administration) -> Add a user -> `hariessh`, role viewer, a temporary password
+   that you choose. Send that password only through an approved secret channel.
+5. Private window, as `milton.viewer`: the menu shows Onboarding, Tenants, Approvals; no button starts anything.
+
+Undo (PC tab; goes back to the release that was active before):
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r52-upload/_step46_newvm_r52.sh rollback"
+```
+
+---
+
+# (REPLACED BY r52, staged only) r51 for the new VM 2026-12-29: the view-only pages for viewers (Omri), and plain words when the PC is offline
+
+Release surface-onboarding-r51-45619ef.tar.gz, SHA-256 E00B3D93DD1093032EAA25064E738BCA73DDE870E97224279A10346F68C4D367.
+Every command asks for the passphrase of your SSH key; the sudo ones then ask for the VM password. Type them in the terminal only.
+
+0. DONE 2026-12-29 (checksums match); repeat only if the VM was rebooted. Upload and compare (PC tab). The first line must be the script, the second must start with e00b3d93dd10:
+```powershell
+scp -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -r "C:/Users/Milton Stevenson/.surface-onboarding/releases/r51-upload" surface-oi@192.168.35.200:/tmp/
+```
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 surface-oi@192.168.35.200 "sha256sum /tmp/r51-upload/*; readlink /opt/surface-onboarding/app"
+```
+1. DONE 2026-12-30 01:04 UTC (STAGED). Stage (PC tab; about 5 min, runs in the background on the VM, nothing activated):
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r51-upload/_step45_newvm_r51.sh stage"
+```
+2. Activate (PC tab; only after "STAGED"; restarts only the VM dashboard, everyone signs in again). **The next Salesforce refresh, within about
+   10 minutes, is the first live run of the two new read-only queries:**
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r51-upload/_step45_newvm_r51.sh activate"
+```
+3. (REPLACED: use step 4 of the r53 section; this file is gone from /tmp.) Check the remote-start switch is still on (PC tab):
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r49-upload/_step43b_newvm_remote_start_switch.sh status"
+```
+4. In a private window: https://192.168.35.200:8443 as `milton.viewer`. Expected: "Onboarding overview", one menu item, three lists.
+   Before the first refresh: Done shows a dash and nothing reads "Ready".
+
+Undo (PC tab). After it, records from the PC are refused until one Salesforce refresh has run on r50:
+```powershell
+ssh -i "C:/Users/Milton Stevenson/.ssh/surface_oi_admin_ed25519" -o ServerAliveInterval=30 -t surface-oi@192.168.35.200 "sudo sh /tmp/r51-upload/_step45_newvm_r51.sh rollback"
+```
+
+---
+
+# CO-0913 `request_pending` 2026-12-28: switch remote start back on, on this PC (and keep it on after automatic restarts)
+
+DONE 2026-12-28 21:55 UTC (both steps; the PC polls the VM again). To repeat: run both in a PC tab, in this order, while no onboarding is running.
+
+1. Register the watchdog with remote start (replaces the old watchdog; the dashboard is not touched):
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "C:/Users/Milton Stevenson/Documents/Surface/Workato/tools/register_attended_dashboard_task.ps1" -Mode Production -PythonPath ".venv-renewal-playwright/Scripts/python.exe" -RemoteStart -RemoteStartOperator mmachados
+```
+2. Restart the PC dashboard with remote start:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "C:/Users/Milton Stevenson/Documents/Surface/Workato/tools/start_attended_dashboard.ps1" -Restart -ProductionSessions -PythonPath "C:/Users/Milton Stevenson/Documents/Surface/Workato/.venv-renewal-playwright/Scripts/python.exe" -RemoteStart -RemoteStartOperator mmachados
+```
+Undo step 1 (watchdog without remote start, as before):
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "C:/Users/Milton Stevenson/Documents/Surface/Workato/tools/register_attended_dashboard_task.ps1" -Mode Production -PythonPath ".venv-renewal-playwright/Scripts/python.exe"
+```
+
+---
+
 # r50 for the new VM 2026-12-18: the VM button reads "Onboard in production" (no "on my PC" wording); uploaded to /tmp/r50-upload
 
 Release surface-onboarding-r50-b7c46fa.tar.gz, SHA-256 906BD3EB66BAD904DC09B5BF311ACA6430D02656DA88E02DF99660607920CB0E (checked on the VM).

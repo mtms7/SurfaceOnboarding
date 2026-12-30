@@ -23,6 +23,7 @@ REV = "2026-10-27T10:00:00.000+0000"
 
 
 def ask(state, co, operator, now):
+    rs._record_poll(Path(state), now)  # the PC is polling (without that every request is refused: PcConnectionTests)
     return rs.request_remote_start(state, co, operator, now, REV)
 
 
@@ -89,6 +90,49 @@ class VmRequestTests(unittest.TestCase):
         text = (self.state / rs.REQUEST_LOG).read_text(encoding="utf-8")
         for line in text.splitlines():
             self.assertEqual(set(json.loads(line)), {"co_reference", "requested_by", "requested_at", "result"})
+
+
+class PcConnectionTests(unittest.TestCase):
+    """Owner report 2026-12-28 (CO-0913): with no PC asking, a request was parked for nobody and the next click read "pending"."""
+
+    def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self.state = Path(self._temp.name)
+
+    def request(self, now, co="CO-0913"):
+        return rs.request_remote_start(self.state, co, OWNER, now, REV)[0]
+
+    def test_without_a_recent_poll_nothing_is_requested(self):
+        self.assertEqual(self.request(NOW), "pc_offline")  # never polled
+        self.assertEqual(rs.deliver(self.state, NOW), "none")  # an idle poll is enough to be connected
+        self.assertEqual(self.request(NOW + rs.PC_SILENT_AFTER + timedelta(seconds=1)), "pc_offline")
+        self.assertFalse((self.state / rs.REQUEST_FILE).exists())
+        self.assertEqual(self.request(NOW + rs.PC_SILENT_AFTER), "requested")
+
+    def test_a_damaged_or_future_stamp_is_not_connected(self):
+        for text in ("{not json", "[]", "{}", '{"at": "yesterday"}', '{"at": "2026-10-27T21:00:00Z"}'):
+            (self.state / rs.LAST_POLL_FILE).write_text(text, encoding="utf-8")
+            self.assertFalse(rs.pc_connected(self.state, NOW), text)
+
+    def test_the_pc_going_silent_reads_offline_not_pending_and_does_not_hold_the_co_back_later(self):
+        rs.deliver(self.state, NOW)
+        self.assertEqual(self.request(NOW), "requested")
+        self.assertEqual(self.request(NOW + timedelta(minutes=4)), "pc_offline")  # was request_pending
+        later = NOW + timedelta(minutes=6)  # the PC is back after the request expired uncollected
+        self.assertEqual(rs.deliver(self.state, later), "none")
+        self.assertEqual(self.request(later), "requested")  # was too_soon although nothing had started
+        self.assertNotEqual(rs.deliver(self.state, later), "none")
+        self.assertEqual(self.request(later + timedelta(minutes=1)), "too_soon")  # collected: the cool-down holds again
+
+    def test_uncollected_requests_still_count_for_the_hourly_cap(self):
+        for index in range(rs.MAX_PER_HOUR):
+            moment = NOW + timedelta(minutes=6 * index)
+            rs._record_poll(self.state, moment)
+            self.assertEqual(self.request(moment, f"CO-090{index}"), "requested")
+        moment = NOW + timedelta(minutes=6 * rs.MAX_PER_HOUR)
+        rs._record_poll(self.state, moment)
+        self.assertEqual(self.request(moment), "rate_limited")
 
 
 class PollChannelTests(unittest.TestCase):

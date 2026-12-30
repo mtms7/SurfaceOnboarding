@@ -32,10 +32,13 @@ REQUEST_FILE = "remote-start-request.json"
 REQUEST_LOG = "remote-start-requests.jsonl"
 INBOX_FILE = "remote-start-inbox.json"
 RUN_LOG = "remote-start-log.jsonl"
+LAST_POLL_FILE = "remote-start-last-poll.json"  # VM side: when the PC last asked for a request (a time only)
 REQUEST_TTL = timedelta(minutes=5)
 LIFETIME_SKEW = timedelta(seconds=60)
 SAME_CO_COOL_DOWN = timedelta(minutes=15)
 MAX_PER_HOUR = 3
+# The PC polls every POLL_SECONDS, but not while it starts a run (about a minute): older than this = nobody will pick a request up.
+PC_SILENT_AFTER = timedelta(minutes=3)
 ENABLE_ENV = "SURFACE_ONBOARDING_REMOTE_START"  # exactly "1" on the PC dashboard process (and on the VM for the button)
 OPERATOR_ENV = "SURFACE_ONBOARDING_REMOTE_START_OPERATOR"
 PUSH_KEY_ENV = "SURFACE_REMOTE_START_PUSH_KEY"
@@ -152,6 +155,23 @@ def _recent_requests(state_dir: Path, now: datetime) -> list[tuple[str, datetime
     return found
 
 
+def _record_poll(state_dir: Path, now: datetime) -> None:
+    try:
+        _write_json(state_dir / LAST_POLL_FILE, {"at": _stamp(now)})
+    except OSError:
+        pass  # the VM then reports the PC as not connected (fail closed); the poll itself still gets its answer
+
+
+def pc_connected(state_dir: str | os.PathLike[str], now: datetime) -> bool:
+    """True when the PC asked for a request within ``PC_SILENT_AFTER``. A missing or damaged stamp is "not connected"."""
+    try:
+        raw = json.loads((Path(state_dir) / LAST_POLL_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    moment = _parse(raw.get("at")) if isinstance(raw, dict) else None
+    return moment is not None and -LIFETIME_SKEW <= now - moment <= PC_SILENT_AFTER
+
+
 def request_remote_start(state_dir: str | os.PathLike[str], co_reference: object, operator: object,
                          now: datetime, revision: object = None) -> tuple[str, dict | None]:
     """``("requested", request)`` or a refusal code. Writes nothing but the request file and one log line.
@@ -166,12 +186,19 @@ def request_remote_start(state_dir: str | os.PathLike[str], co_reference: object
         return "bad_operator", None
     if not isinstance(revision, str) or not _REVISION.fullmatch(revision):
         return "bad_revision", None
+    # Owner report 2026-12-28 (CO-0913): the PC dashboard had been restarted without remote start, so a request was parked for nobody
+    # and the next click read "another start is still in progress". Nothing is parked any more while the PC is not asking.
+    if not pc_connected(folder, now):
+        _log(folder, co_reference, operator, now, "pc_offline")
+        return "pc_offline", None
     pending = _read_request(folder)
     if pending is not None and pending.get("delivered_at") is None and _parse(pending["expires_at"]) > now:
         _log(folder, co_reference, operator, now, "request_pending")
         return "request_pending", None
     recent = _recent_requests(folder, now)
-    if any(co == co_reference and now - moment < SAME_CO_COOL_DOWN for co, moment in recent):
+    # A request the PC never collected started nothing, so it does not hold its own CO back (it still counts for the hourly cap).
+    uncollected = (pending["co_reference"], _parse(pending["requested_at"])) if pending and pending.get("delivered_at") is None else None
+    if any(co == co_reference and now - moment < SAME_CO_COOL_DOWN and (co, moment) != uncollected for co, moment in recent):
         _log(folder, co_reference, operator, now, "too_soon")
         return "too_soon", None
     if len(recent) >= MAX_PER_HOUR:
@@ -196,6 +223,7 @@ def request_remote_start(state_dir: str | os.PathLike[str], co_reference: object
 def deliver(state_dir: str | os.PathLike[str], now: datetime) -> str:
     """The one-line reply for a PC poll: ``remote-start CO-x <nonce> <expires>`` once per request, else ``none``."""
     folder = Path(state_dir)
+    _record_poll(folder, now)
     request = _read_request(folder)
     if request is None or request.get("delivered_at") is not None or _parse(request["expires_at"]) <= now:
         return "none"

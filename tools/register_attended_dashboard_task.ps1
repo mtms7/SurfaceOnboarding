@@ -12,9 +12,12 @@ on your desktop (Interactive, not elevated), because the automation Chrome windo
   Production  every automatic start passes -ProductionSessions (the guarded BackOffice production create path is open;
               each create still needs the approval record, its timing and duplicate gates, your click, and your SSO+MFA).
   DevOnly     never passes -ProductionSessions (production create path closed).
-There is no -RemoteStart and no -Restart: the watchdog never stops a running dashboard; it starts one only when nothing
+-RemoteStart -RemoteStartOperator <VM sign-in> (Production only, off unless given) keeps the VM "Onboard in production" button
+working after an automatic start; the owner's explicit choice too, baked into the task (docs/62).
+There is no -Restart: the watchdog never stops a running dashboard; it starts one only when nothing
 listens on the port and no dashboard or production runner process is alive. The task stores no secret.
 
+Registering again replaces the running watchdog loop, so new switches apply at once; the dashboard is left as it is.
 Ending the task stops conhost only; -Remove also stops the watchdog loop (by its command line) and leaves the dashboard,
 its python and Chrome processes running.
     powershell -ExecutionPolicy Bypass -File tools/register_attended_dashboard_task.ps1 -Mode Production -WhatIf   # preview
@@ -28,6 +31,10 @@ param(
     [string]$Mode,
     [Parameter(ParameterSetName = 'Register')]
     [string]$PythonPath = '',
+    [Parameter(ParameterSetName = 'Register')]
+    [switch]$RemoteStart,
+    [Parameter(ParameterSetName = 'Register')]
+    [string]$RemoteStartOperator = '',
     [Parameter(ParameterSetName = 'Register')]
     [switch]$NoBrowser,
     [Parameter(ParameterSetName = 'Register')]
@@ -59,6 +66,12 @@ if ($Remove) {
     return
 }
 
+if ($RemoteStart) {
+    if ($Mode -ne 'Production') { throw '-RemoteStart needs -Mode Production.' }
+    if ($RemoteStartOperator -notmatch '^([A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,80}|[a-z][a-z0-9._-]{2,31})$') {
+        throw '-RemoteStart needs -RemoteStartOperator: the one VM sign-in that may ask (for example mmachados).'
+    }
+} elseif ($RemoteStartOperator) { throw '-RemoteStartOperator is only used with -RemoteStart.' }
 foreach ($path in @($script, (Join-Path $PSScriptRoot 'start_attended_dashboard.ps1'))) {
     if (-not (Test-Path -LiteralPath $path)) { throw "Not found: $path" }
 }
@@ -72,6 +85,7 @@ if ($PythonPath) {
 
 $psArgs = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Port {1}' -f $script, $Port
 if ($Mode -eq 'Production') { $psArgs += ' -ProductionSessions' }
+if ($RemoteStart) { $psArgs += (' -RemoteStart -RemoteStartOperator {0}' -f $RemoteStartOperator) }
 if ($NoBrowser) { $psArgs += ' -NoBrowser' }
 if ($PythonPath) { $psArgs += (' -PythonPath "{0}"' -f $PythonPath) }
 
@@ -85,10 +99,13 @@ $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -Execution
 $principal = New-ScheduledTaskPrincipal -UserId ("{0}\{1}" -f $env:USERDOMAIN, $env:USERNAME) -LogonType Interactive -RunLevel Limited
 
 $what = "Register scheduled task: keep the PC dashboard on 127.0.0.1:$Port running, no window, mode $Mode" +
-        $(if ($Mode -eq 'Production') { ' (-ProductionSessions on every automatic start)' } else { ' (production create path closed)' })
+        $(if ($Mode -eq 'Production') { ' (-ProductionSessions on every automatic start)' } else { ' (production create path closed)' }) +
+        $(if ($RemoteStart) { ", VM remote start ON for $RemoteStartOperator" } else { ', VM remote start off' })
 if ($PSCmdlet.ShouldProcess($taskName, $what)) {
+    Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    $replaced = Stop-DashboardWatchdog  # an old loop would keep its old switches (and its mutex would end the new one)
     Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($logon, $repeat) -Settings $settings -Principal $principal `
-        -Description "Keeps the attended dashboard http://127.0.0.1:$Port/ running (mode $Mode; it never stops a running dashboard and never opens the VM remote start; no secrets in this task)." -Force | Out-Null
+        -Description "Keeps the attended dashboard http://127.0.0.1:$Port/ running (mode $Mode; VM remote start $(if ($RemoteStart) { 'on' } else { 'off' }); it never stops a running dashboard; no secrets in this task)." -Force | Out-Null
     Start-ScheduledTask -TaskName $taskName
-    Write-Output "Registered and started $taskName (mode $Mode). A dashboard already listening on $Port is left as it is. Log: $env:LOCALAPPDATA\SurfaceOnboarding\dashboard-watchdog.log"
+    Write-Output "Registered and started $taskName (mode $Mode, VM remote start $(if ($RemoteStart) { "on for $RemoteStartOperator" } else { 'off' })); replaced $replaced watchdog loop(s). A dashboard already listening on $Port is left as it is. Log: $env:LOCALAPPDATA\SurfaceOnboarding\dashboard-watchdog.log"
 }

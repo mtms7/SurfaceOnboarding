@@ -213,6 +213,7 @@ class VmRequestRouteTests(snap.SnapshotDashboardCase):
     """The one VM POST this decision adds: an owner-only request that carries no create authority."""
 
     def on(self):
+        rs._record_poll(self.state, datetime.now(timezone.utc))  # the PC is polling
         return vm_env(SURFACE_ONBOARDING_REMOTE_START="1", SURFACE_ONBOARDING_REMOTE_START_OWNER=OWNER,
                       SURFACE_ONBOARDING_STATE_DIR=str(self.state))
 
@@ -271,6 +272,15 @@ class VmRequestRouteTests(snap.SnapshotDashboardCase):
         self.assertIn("request_pending", body)
         self.assertIn("another start is still in progress", body)  # plain words on the refusal page (2026-12-18)
         self.assertNotIn("your PC", body)
+
+    def test_a_click_while_the_pc_is_not_polling_says_so_and_requests_nothing(self):
+        with self.on():
+            (self.state / rs.LAST_POLL_FILE).unlink()
+            status, _, body = self.post_request()
+        self.assertEqual(status, 409)
+        self.assertIn("pc_offline", body)
+        self.assertIn("the onboarding PC is not connected, so nothing was requested", body)
+        self.assertFalse(self.request_file().exists())
 
     def test_a_co_that_is_not_approved_in_the_snapshot_is_refused(self):
         details = json.loads(snap.FILES[vs.CO_DETAILS_FILE])

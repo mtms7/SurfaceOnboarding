@@ -10,10 +10,12 @@ tools\register_attended_dashboard_task.ps1 (conhost --headless: no console windo
   - a dashboard process exists but does not listen (starting, or hung), or a production runner is still working
                                  -> it waits and logs once; it never starts a second copy and never stops a process;
   - nothing at all               -> it runs start_attended_dashboard.ps1 with the switches the owner chose at registration.
-It never passes -Restart (so it never stops a running dashboard) and has no -RemoteStart switch. Every gate stays in the
+It never passes -Restart (so it never stops a running dashboard). Every gate stays in the
 launcher and the dashboard: the Salesforce SSO sign-in and the org pin, the users file, the production create gates
 (approval record, timing, duplicates), and BackOffice SSO + MFA typed by you in the automation window.
 -ProductionSessions is passed only when the owner registered the task with -Mode Production.
+-RemoteStart (docs/62: the VM "Onboard in production" button) is passed only when the owner registered the task with it. Before
+2026-12-28 it could not be, so one automatic restart silently switched the VM button off (CO-0913).
 A start that fails, or a dashboard that dies within 10 minutes, waits 1, 2, 4 ... up to 30 minutes before the next start.
 
 Log: %LOCALAPPDATA%\SurfaceOnboarding\dashboard-watchdog.log (start attempts, the launcher's own messages, PIDs).
@@ -21,6 +23,8 @@ Log: %LOCALAPPDATA%\SurfaceOnboarding\dashboard-watchdog.log (start attempts, th
 [CmdletBinding()]
 param(
     [switch]$ProductionSessions,
+    [switch]$RemoteStart,
+    [string]$RemoteStartOperator = '',
     [switch]$NoBrowser,
     [string]$PythonPath = '',
     [int]$Port = 8012,
@@ -77,6 +81,11 @@ if (-not (Test-Path -LiteralPath $launcher)) {
 }
 
 $mode = if ($ProductionSessions) { 'production create path OPEN (-ProductionSessions)' } else { 'Dev only (production create path closed)' }
+if ($RemoteStart -and -not ($ProductionSessions -and $RemoteStartOperator)) {
+    Write-WatchdogLog '-RemoteStart needs -ProductionSessions and -RemoteStartOperator; watchdog stops'
+    exit 2
+}
+$mode += if ($RemoteStart) { ", VM remote start ON for $RemoteStartOperator" } else { ', VM remote start off' }
 Write-WatchdogLog "watchdog started (PID $PID): port $Port, $mode, browser $(if ($NoBrowser) { 'not opened' } else { 'opened on each start' })"
 
 $backoffMinutes = 0
@@ -119,6 +128,7 @@ try {
                     $lastStart = Get-Date
                     $startArgs = @{ Port = $Port; ProductionSessions = [bool]$ProductionSessions; NoBrowser = [bool]$NoBrowser }
                     if ($PythonPath) { $startArgs['PythonPath'] = $PythonPath }
+                    if ($RemoteStart) { $startArgs['RemoteStart'] = $true; $startArgs['RemoteStartOperator'] = $RemoteStartOperator }
                     $ok = $false
                     try {
                         & $launcher @startArgs *>&1 | ForEach-Object {
