@@ -75,7 +75,8 @@ stage_run() {
   cd "$RTO"
   runuser -u "$RUNAS" -- env PYTHONDONTWRITEBYTECODE=1 HOME=/nonexistent "$PY" -m unittest discover -s integration/tests -t . > /tmp/r56-suite.txt 2>&1 || true
   grep -E '^(Ran |OK|FAILED)' /tmp/r56-suite.txt || tail -5 /tmp/r56-suite.txt
-  grep -q '^OK' /tmp/r56-suite.txt || { echo "suite not OK (full output: /tmp/r56-suite.txt): stop here"; exit 1; }
+  grep -q '^OK' /tmp/r56-suite.txt || { grep -E '^(FAIL|ERROR): ' /tmp/r56-suite.txt || true
+    echo "suite not OK (full output: /tmp/r56-suite.txt): stop here"; exit 1; }
   runuser -u "$RUNAS" -- env PYTHONDONTWRITEBYTECODE=1 HOME=/nonexistent "$PY" -m unittest integration.tests.test_local_accounts_2026_11_12 integration.tests.test_remote_run_status_2026_12_30 integration.tests.test_production_co_page integration.tests.test_vm_local_accounts_2026_12_16 integration.tests.test_remote_start integration.tests.test_remote_start_dashboard integration.tests.test_co_onboard_card integration.tests.test_viewer_view_2026_12_28 integration.tests.test_vm_refresh_snapshot integration.tests.test_surface_only_create_2026_12_30 integration.tests.test_release_identity_2026_12_30 integration.tests.test_faster_start_and_lists_2026_12_30 integration.tests.test_vm_salesforce_reader 2>&1 | tail -3
   runuser -u "$RUNAS" -- "$PY" tools/check_integration_artifacts.py
   runuser -u "$RUNAS" -- "$PY" tools/check_integration_offline_boundary.py

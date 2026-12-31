@@ -1140,6 +1140,9 @@ class GlueHygieneTests(unittest.TestCase):
         self.assertNotIn('name="Confirm"', glue)
 
     def test_cli_flag_dispatch_and_exclusivity(self):
+        early_reads = runner.read_ahead.scope()  # main() switches them on for its whole process: never for the tests after this one
+        early_reads.__enter__()
+        self.addCleanup(early_reads.__exit__, None, None, None)
         with mock.patch.object(runner, "run_production_create", return_value='{"result":"x"}') as ran, \
                 mock.patch.object(runner.sys, "argv", ["r", "--production-create", "--co", CO, "--revision", REV, "--owner-go"]), \
                 contextlib.redirect_stdout(io.StringIO()):

@@ -281,7 +281,8 @@ class NameAgreementTests(unittest.TestCase):
 
 class CommandLineTests(unittest.TestCase):
     def run_main(self, *argv):
-        with mock.patch.object(runner, "run_production_create", return_value="{}") as create, \
+        # scope(): main() switches the early reads on for its whole process; without it they stay on for every later test (VM stage 2026-12-30)
+        with runner.read_ahead.scope(), mock.patch.object(runner, "run_production_create", return_value="{}") as create, \
                 mock.patch("sys.argv", ["attended_ce_only_playwright.py", *argv]), contextlib.redirect_stdout(io.StringIO()):
             try:
                 code = runner.main()

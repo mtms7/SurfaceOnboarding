@@ -94,3 +94,10 @@ themselves, so BackOffice and Salesforce show who did it (docs/69 model). Not bu
 
 Order of work: 3 and 2 first (they decide the message format), then 1, 5, 4, 6. Test with a second Windows account or PC before the first
 real use by another person. The owner's own flow must keep working at every step.
+
+## Before a package is built: run the tests the way the VM does (2026-12-30)
+
+The VM runs every test file in ONE process (`python -m unittest discover -s integration/tests -t .`). A run that starts one process per
+file is faster, but it cannot see a test that leaves something switched on for the tests after it. The first r56 package failed its stage
+on the VM for that reason (2 of 4,614 tests; the product code was right, nothing was activated). So the unpacked package also gets one
+run in one process on the PC before the VM commands are given to the owner.
